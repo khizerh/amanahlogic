@@ -22,27 +22,16 @@ Sharif Sayed (relinked), two stale ACH rows removed.
 - [x] **Ahmad Wali Faqirzada overpaid $87.14** (two months, from the duplicate subscription). Applied as
       credit 2026-12-09: his subscription's next charge moved from 2026-12-23 to 2027-02-23, matching the
       ledger. Mohib should tell him his next two months are covered; refund instead only if he asks.
-- [ ] **Sharif Sayed**: payer stays set to Samir Sayed on purpose. Sharif has no email and an unsigned
-      agreement, so Samir is where his receipts and agreement reminders go. His subscription is on his own
-      Stripe customer with the Visa 1554 tapped at the reader on 2026-11-05 (not Samir's saved 6362, which
-      declined; no cardholder name on a tap). Do NOT use Remove Payer on him: it cancels his live subscription.
-      Ask whose card 1554 is before $507.01 bills on 2027-11-04.
-- [ ] **Khushdell family: three subscriptions will charge before the ledger says dues are owed.** Left as is
-      on purpose until Mohib answers; nothing bills before 2027-11-06. The reader rule that caused it is fixed
-      (2026-12-10), so no new ones.
-      - Mohammad Zubair Khushdell and Ghulam Hazrat Khushdell (both added 2026-11-06): a $480 cash row
-        "2026 dues - PAID" worth 12 months, then $480 at the reader five minutes later. Ledger: paid to
-        2028-11-06. Stripe: charges 2027-11-06.
-      - Mohammad Khushdell (added 2026-02-11): paid to 2027-02-15 by cash, then $480 at the reader on
-        2026-11-27. Ledger: 2028-02-15. Stripe: 2027-11-27.
-      - The question: was the reader payment the *next* year on top of the cash (then push each subscription's
-        next charge out to the ledger date, one `trial_end` update each), or was the cash row only a note that
-        2026 was covered and entered as 12 fresh months by mistake (then pull the ledger back instead)?
-      - A fourth record, Mohammad Khushdell added 2026-02-16 (monthly, pending, no email, same phone as the
-        2026-02-11 one), looks like a duplicate of him. Delete if so.
+- [x] **Sharif Sayed**: Mohib confirmed 2026-12-10 the tapped Visa 1554 is Samir's, who pays for the family.
+      Payer stays set to Samir. Do NOT use Remove Payer on him: it cancels his live subscription.
+- [x] **Khushdell family**: Mohib confirmed 2026-12-10 the cash rows were real 2026 dues and the reader
+      payments were 2027, with the next charge due December 2027. All three subscriptions and ledger due
+      dates set to 2027-12-01 (billing day 1). Duplicate Mohammad Khushdell record (monthly, pending) deleted.
 - [ ] Mahbooba Arghandiwal (29 days) and Muhammad Khan (14 days) paid late once, so Stripe now charges that
       much after the ledger's due date every cycle. They show as overdue in the Monday digest until it charges.
-- [ ] Abdul Torabi (sponsored by Torab Torabi) is pending with no subscription and nothing collected.
+- [ ] **Abdul Torabi's dues were never collected.** Torab was charged once on 2026-11-20 ($507.01, his own
+      year). The "$1,500" Mohib saw was that one tap recorded three times (the reader bug, rows removed
+      2026-12-09). Abdul (Single, sponsored by Torab) owes two years = $480; Mohib to collect from Torab.
 
 ### Code, not urgent
 - [ ] Terminal on a sponsored member puts the subscription on the member's own customer and leaves
