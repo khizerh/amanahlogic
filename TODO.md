@@ -27,6 +27,14 @@ Sharif Sayed (relinked), two stale ACH rows removed.
       Stripe customer with the Visa 1554 tapped at the reader on 2026-11-05 (not Samir's saved 6362, which
       declined; no cardholder name on a tap). Do NOT use Remove Payer on him: it cancels his live subscription.
       Ask whose card 1554 is before $507.01 bills on 2027-11-04.
+- [ ] **Khushdell family, three memberships: Stripe will charge a year before the ledger says dues are owed.**
+      Mohammad Khushdell (created 2026-11-06) and Ghulam Khushdell each have a $480 cash row "2026 dues - PAID"
+      and a $480 reader payment minutes later the same day: ledger paid to 2028-11-06, Stripe charges 2027-11-06.
+      Mohammad Khushdell (created 2026-02-11): ledger 2028-02-15, Stripe 2027-11-27. Was the cash real money on
+      top of the card, or a note that 2026 was covered? That decides whether the ledger or Stripe is wrong.
+      There is also a third Mohammad Khushdell membership (monthly, pending, no subscription): same person?
+- [ ] Mahbooba Arghandiwal (29 days) and Muhammad Khan (14 days) paid late once, so Stripe now charges that
+      much after the ledger's due date every cycle. They show as overdue in the Monday digest until it charges.
 - [ ] Abdul Torabi (sponsored by Torab Torabi) is pending with no subscription and nothing collected.
 
 ### Code, not urgent

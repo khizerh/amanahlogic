@@ -1644,7 +1644,14 @@ async function handleSetupIntentSucceeded(
     auto_pay_enabled: true,
     subscription_status: isTrialing ? "trialing" : "active",
     payment_method: pmDetails,
-    billing_anniversary_day: subscriptionDay,
+    // A member who was already paid up starts billing on their existing due
+    // date (trial_end above), so that date is the anchor. Using the day they
+    // happened to save the card put the ledger's next due date days away from
+    // the day Stripe actually charges.
+    billing_anniversary_day:
+      trialEnd && nextPaymentDueStr
+        ? Math.min(parseInt(nextPaymentDueStr.slice(8, 10), 10), 28)
+        : subscriptionDay,
     updated_at: new Date().toISOString(),
   };
 
