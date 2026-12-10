@@ -1413,6 +1413,79 @@ describe("Stripe Webhook Route POST", () => {
       expect(NextResponse.json).toHaveBeenCalledWith({ received: true });
     });
 
+    it("a card changed in Stripe's portal updates the card shown on every membership billed to that customer", async () => {
+      const event = createStripeEvent(
+        "customer.updated",
+        { id: "cus_portal", invoice_settings: { default_payment_method: "pm_link" } },
+        {},
+        { invoice_settings: { default_payment_method: "pm_old_visa" } }
+      );
+      mockConstructEvent.mockReturnValueOnce(event);
+      mockPaymentMethodsRetrieve.mockResolvedValueOnce({ id: "pm_link", type: "link" });
+      mockDescribePaymentMethod.mockReturnValueOnce({ type: "card", brand: "link", last4: "", email: "m@example.com" });
+      mockRecoverPastDueSubscriptions.mockResolvedValue({ subscriptionsChecked: 0, invoicesPaid: [], invoicesFailed: [] });
+      enqueueResult("stripe_webhook_events", { data: null });
+      enqueueResult("memberships", { data: null, error: null });
+      enqueueResult("stripe_webhook_events", { data: null, error: null });
+
+      await POST(createMockRequest());
+
+      expect(mockPaymentMethodsRetrieve).toHaveBeenCalledWith("pm_link");
+      const update = supabaseUpdateCalls.find((c) => c.table === "memberships");
+      expect((update!.data as Record<string, unknown>).payment_method).toEqual({
+        type: "card", brand: "link", last4: "", email: "m@example.com",
+      });
+      const filters = supabaseFilterCalls.filter((c) => c.table === "memberships" && c.method === "eq").map((c) => c.args);
+      expect(filters).toEqual([["stripe_customer_id", "cus_portal"]]);
+    });
+
+    it("a card pinned to one subscription only changes that subscription's membership", async () => {
+      const event = createStripeEvent(
+        "customer.subscription.updated",
+        { id: "sub_one", customer: "cus_payer", status: "active", default_payment_method: "pm_new", metadata: { membership_id: "mem_one" } },
+        {},
+        { default_payment_method: "pm_old" }
+      );
+      mockConstructEvent.mockReturnValueOnce(event);
+      mockPaymentMethodsRetrieve.mockResolvedValueOnce({ id: "pm_new", type: "card" });
+      mockDescribePaymentMethod.mockReturnValueOnce({ type: "card", brand: "visa", last4: "4242" });
+      mockRecoverPastDueSubscriptions.mockResolvedValue({ subscriptionsChecked: 0, invoicesPaid: [], invoicesFailed: [] });
+      enqueueResult("stripe_webhook_events", { data: null });
+      enqueueResult("memberships", { data: [{ id: "mem_one" }], error: null });
+      enqueueResult("memberships", { data: null, error: null });
+      enqueueResult("stripe_webhook_events", { data: null, error: null });
+
+      await POST(createMockRequest());
+
+      const filters = supabaseFilterCalls.filter((c) => c.table === "memberships" && c.method === "eq").map((c) => c.args);
+      expect(filters).toContainEqual(["stripe_customer_id", "cus_payer"]);
+      expect(filters).toContainEqual(["stripe_subscription_id", "sub_one"]);
+      const shown = supabaseUpdateCalls.filter((c) => c.table === "memberships").map((c) => (c.data as Record<string, unknown>).payment_method).filter(Boolean);
+      expect(shown).toEqual([{ type: "card", brand: "visa", last4: "4242" }]);
+    });
+
+    it("a failed card lookup does not stop past-due recovery", async () => {
+      const event = createStripeEvent(
+        "customer.updated",
+        { id: "cus_1", invoice_settings: { default_payment_method: "pm_new" } },
+        {},
+        { invoice_settings: { default_payment_method: "pm_old" } }
+      );
+      mockConstructEvent.mockReturnValueOnce(event);
+      mockPaymentMethodsRetrieve.mockRejectedValueOnce(new Error("Stripe is down"));
+      mockRecoverPastDueSubscriptions.mockResolvedValue({ subscriptionsChecked: 0, invoicesPaid: [], invoicesFailed: [] });
+      const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+      enqueueResult("stripe_webhook_events", { data: null });
+      enqueueResult("stripe_webhook_events", { data: null, error: null });
+
+      await POST(createMockRequest());
+
+      expect(mockRecoverPastDueSubscriptions).toHaveBeenCalled();
+      expect(supabaseUpdateCalls.some((c) => c.table === "memberships")).toBe(false);
+      expect(NextResponse.json).toHaveBeenCalledWith({ received: true });
+      errorSpy.mockRestore();
+    });
+
     it("customer.updated from no card to a first card has no replaced card to pass", async () => {
       const event = createStripeEvent(
         "customer.updated",

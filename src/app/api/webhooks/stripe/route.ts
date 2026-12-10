@@ -220,7 +220,8 @@ export async function POST(req: Request) {
             typeof subscription.default_payment_method === "string"
               ? subscription.default_payment_method
               : subscription.default_payment_method?.id ?? null,
-            paymentMethodIdOf(prev.default_payment_method)
+            paymentMethodIdOf(prev.default_payment_method),
+            { supabase, subscriptionId: subscription.id }
           );
         }
         break;
@@ -237,7 +238,8 @@ export async function POST(req: Request) {
           await handlePaymentMethodReplaced(
             customer.id,
             typeof def === "string" ? def : def?.id ?? null,
-            paymentMethodIdOf(prevSettings?.default_payment_method)
+            paymentMethodIdOf(prevSettings?.default_payment_method),
+            { supabase }
           );
         }
         break;
@@ -342,8 +344,13 @@ function paymentMethodIdOf(value: unknown): string | null {
 async function handlePaymentMethodReplaced(
   customerId: string,
   paymentMethodId: string | null,
-  previousPaymentMethodId: string | null = null
+  previousPaymentMethodId: string | null = null,
+  display?: { supabase: ReturnType<typeof createServiceRoleClient>; subscriptionId?: string }
 ) {
+  if (display && paymentMethodId) {
+    await syncDisplayedPaymentMethod(display.supabase, customerId, paymentMethodId, display.subscriptionId);
+  }
+
   try {
     const result = await recoverPastDueSubscriptions({
       customerId,
@@ -363,6 +370,44 @@ async function handlePaymentMethodReplaced(
     }
   } catch (err) {
     console.error(`[Webhook] Past-due recovery failed for ${customerId}:`, err);
+  }
+}
+
+/**
+ * Keep memberships.payment_method (the card the portal and member page show)
+ * in step with Stripe. A change made in Stripe's Customer Portal never passes
+ * through our own setup flow, so nothing else writes it: the member kept
+ * seeing the card they had just replaced.
+ *
+ * A subscription-level change touches that subscription's membership. A
+ * customer-level change touches every membership billed to the customer (a
+ * payer and the relatives they pay for). Never fails the webhook.
+ */
+async function syncDisplayedPaymentMethod(
+  supabase: ReturnType<typeof createServiceRoleClient>,
+  customerId: string,
+  paymentMethodId: string,
+  subscriptionId?: string
+) {
+  if (!stripe) return;
+  try {
+    const pm = await stripe.paymentMethods.retrieve(paymentMethodId);
+    if (!pm) return;
+    const details = describePaymentMethod(pm);
+    if (!details) return;
+
+    let query = supabase
+      .from("memberships")
+      .update({ payment_method: details, updated_at: new Date().toISOString() })
+      .eq("stripe_customer_id", customerId);
+    if (subscriptionId) query = query.eq("stripe_subscription_id", subscriptionId);
+
+    const { error } = await query;
+    if (error) {
+      console.error(`[Webhook] Could not update the displayed payment method for ${customerId}:`, error);
+    }
+  } catch (err) {
+    console.error(`[Webhook] Could not read payment method ${paymentMethodId} for ${customerId}:`, err);
   }
 }
 
