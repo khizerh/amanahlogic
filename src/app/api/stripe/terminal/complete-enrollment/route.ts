@@ -9,6 +9,7 @@ import {
   isStripeConfigured,
   getOrCreateStripeCustomer,
   createMembershipSubscription,
+  retireMembershipSubscriptions,
   calculateFees,
   stripe,
   enrollmentPassesFeesFromMetadata,
@@ -29,18 +30,113 @@ interface CompleteEnrollmentBody {
   memberId: string;
 }
 
+type ServiceClient = ReturnType<typeof createServiceRoleClient>;
+
+type Claim =
+  | { state: "claimed"; paymentId: string }
+  | { state: "completed" }
+  | { state: "in_progress" };
+
+/**
+ * How long an unfinished claim blocks a retry. A request that is still running
+ * finishes in seconds; one that has been silent this long died mid-flight.
+ */
+const STALE_CLAIM_MS = 2 * 60 * 1000;
+
+/**
+ * Claim a Terminal charge so it is fulfilled exactly once.
+ *
+ * The dues row for the charge doubles as the claim: it is inserted as
+ * "processing" before any Stripe write, and the unique index
+ * payments_terminal_dues_pi_key lets only one request insert it. Everyone else
+ * finds the row and is told whether the work is done or still running.
+ *
+ * "processing" (not "pending") on purpose: the payment_intent.succeeded
+ * webhook settles pending rows it finds for an intent, which would credit the
+ * months before the subscription exists.
+ */
+async function claimTerminalCharge(
+  supabase: ServiceClient,
+  paymentIntentId: string,
+  buildRow: () => Promise<Record<string, unknown>>
+): Promise<Claim> {
+  const findExisting = async () => {
+    const { data } = await supabase
+      .from("payments")
+      .select("id, status")
+      .eq("stripe_payment_intent_id", paymentIntentId)
+      .eq("type", "dues")
+      .order("created_at", { ascending: true })
+      .limit(1)
+      .maybeSingle();
+    return data as { id: string; status: string } | null;
+  };
+
+  let existing = await findExisting();
+
+  if (!existing) {
+    const { data: inserted, error } = await supabase
+      .from("payments")
+      .insert(await buildRow())
+      .select("id")
+      .single();
+
+    if (inserted) {
+      return { state: "claimed", paymentId: (inserted as { id: string }).id };
+    }
+
+    // 23505: another request inserted the claim between our check and our insert.
+    if (error?.code !== "23505") {
+      throw new Error(`Failed to record the payment: ${error?.message || "unknown error"}`);
+    }
+    existing = await findExisting();
+    if (!existing) {
+      throw new Error("Failed to record the payment");
+    }
+  }
+
+  if (existing.status !== "processing") {
+    // completed (or refunded later): this charge has already been fulfilled.
+    return { state: "completed" };
+  }
+
+  // An unfinished claim. Take it over only if it has gone quiet, and only once:
+  // the update matches a single stale row, and touching it makes it fresh again.
+  const cutoff = new Date(Date.now() - STALE_CLAIM_MS).toISOString();
+  const { data: takenOver } = await supabase
+    .from("payments")
+    .update({ updated_at: new Date().toISOString() })
+    .eq("id", existing.id)
+    .eq("status", "processing")
+    .lt("updated_at", cutoff)
+    .select("id");
+
+  if (Array.isArray(takenOver) && takenOver.length > 0) {
+    return { state: "claimed", paymentId: existing.id };
+  }
+  return { state: "in_progress" };
+}
+
 /**
  * POST /api/stripe/terminal/complete-enrollment
  *
- * Called after Terminal payment succeeds. This route:
- * 1. Clones the card_present payment method to a reusable card
- * 2. Creates/gets a Stripe customer
- * 3. Attaches the reusable payment method
- * 4. Creates a subscription with trial_end (first period already paid)
- * 5. Records the payment and credits months
- * 6. Activates the membership
+ * Called after a Terminal payment succeeds. The card has already been charged,
+ * so this must run to completion exactly once per charge, however many times it
+ * is called (the enroll page polls, and an admin can retry after a failure).
+ *
+ * 1. Claims the charge (see claimTerminalCharge)
+ * 2. Clones the card_present payment method to a reusable card
+ * 3. Creates/gets a Stripe customer
+ * 4. Retires any subscription the membership already has
+ * 5. Attaches the card and creates a subscription with trial_end (first period already paid)
+ * 6. Links the membership to it
+ * 7. Settles the payment, which credits the months
  */
 export async function POST(req: Request) {
+  // Set while this request owns an unsettled claim, so a failure can release it.
+  let claimedPaymentId: string | null = null;
+  let supabase: ServiceClient | null = null;
+
   try {
     const organizationId = await getOrganizationId();
 
@@ -102,14 +198,103 @@ export async function POST(req: Request) {
       );
     }
 
+    // The charge must be the one taken for this membership (collect-payment stamps it).
+    if (pi.metadata?.membership_id !== membershipId) {
+      return NextResponse.json(
+        { error: "This payment was taken for a different membership" },
+        { status: 400 }
+      );
+    }
+
     // Parse metadata to determine if enrollment fee was included
     const includeEnrollmentFee = pi.metadata.include_enrollment_fee === "true";
     const enrollmentFeeCents = parseInt(pi.metadata.enrollment_fee_amount_cents || "0", 10);
 
-    // Step 1: Get reusable payment method from the Terminal charge
+    const orgTimezone = org.timezone || "America/Los_Angeles";
+    const today = getTodayInOrgTimezone(orgTimezone);
+    const todayDate = new Date(today + "T00:00:00Z");
+    let monthsCredited: number;
+    switch (billingFrequency) {
+      case "monthly": monthsCredited = 1; break;
+      case "biannual": monthsCredited = 6; break;
+      case "annual": monthsCredited = 12; break;
+      default: monthsCredited = 1;
+    }
+
+    const duesFees = calculateFees(duesAmountCents, platformFeeDollars, org.passFeesToMember);
+    const chargeId =
+      typeof pi.latest_charge === "string" ? pi.latest_charge : pi.latest_charge?.id ?? null;
+
+    // Step 1: Claim the charge before any Stripe write. Without this, two calls
+    // for the same charge each create a subscription and each credit the months.
+    const db = createServiceRoleClient();
+    supabase = db;
+    const claim = await claimTerminalCharge(db, paymentIntentId, async () => {
+      const invoiceMetadata = await generateAdHocInvoiceMetadata(
+        organizationId,
+        today,
+        monthsCredited,
+        orgTimezone,
+        db
+      );
+      return {
+        organization_id: organizationId,
+        membership_id: membershipId,
+        member_id: memberId,
+        type: "dues",
+        method: "stripe",
+        status: "processing",
+        amount: duesAmount,
+        stripe_fee: duesFees.breakdown.stripeFee,
+        platform_fee: duesFees.breakdown.platformFee,
+        total_charged: duesFees.breakdown.chargeAmount,
+        net_amount: duesFees.netAmountCents / 100,
+        months_credited: monthsCredited,
+        invoice_number: invoiceMetadata.invoiceNumber,
+        due_date: invoiceMetadata.dueDate,
+        period_start: invoiceMetadata.periodStart,
+        period_end: invoiceMetadata.periodEnd,
+        period_label: invoiceMetadata.periodLabel,
+        stripe_payment_intent_id: paymentIntentId,
+        stripe_charge_id: chargeId,
+        stripe_payment_method_type: "card_present",
+        notes: "In-person payment via Terminal",
+      };
+    });
+
+    if (claim.state === "completed") {
+      // Already fulfilled by an earlier call. Report what that call produced.
+      const current = (await MembershipsService.getById(membershipId)) ?? membership;
+      return NextResponse.json({
+        success: true,
+        alreadyCompleted: true,
+        subscriptionId: current.stripeSubscriptionId ?? null,
+        subscriptionStatus: current.subscriptionStatus ?? null,
+        paymentMethodLast4: current.paymentMethod?.last4 ?? "",
+        paymentMethodBrand: current.paymentMethod?.brand ?? "",
+        monthsCredited,
+        membershipStatus: current.status,
+        paidMonths: current.paidMonths,
+        becameEligible: false,
+      });
+    }
+
+    if (claim.state === "in_progress") {
+      return NextResponse.json(
+        {
+          error:
+            "This payment is already being completed. Give it a minute, then retry. The card will not be charged again.",
+        },
+        { status: 409 }
+      );
+    }
+
+    claimedPaymentId = claim.paymentId;
+
+    // Step 2: Get reusable payment method from the Terminal charge
     const { paymentMethodId, last4, brand } = await getReusablePaymentMethod(paymentIntentId);
 
-    // Step 2: Get or create Stripe customer
+    // Step 3: Get or create Stripe customer
     const memberName = `${member.firstName} ${member.middleName ? `${member.middleName} ` : ""}${member.lastName}`;
     const customerId = await getOrCreateStripeCustomer({
       memberId: member.id,
@@ -119,22 +304,29 @@ export async function POST(req: Request) {
       organizationId,
     });
 
-    // Step 3: Attach the reusable payment method and set as default
+    // Step 4: Retire whatever subscription the membership already has (a card
+    // that kept declining, a payer-funded one, or a half-finished earlier
+    // attempt). The subscription created below replaces it. This runs before
+    // the new card becomes the customer default: that change triggers past-due
+    // recovery, which would pay the old subscription's open invoice on top of
+    // the charge just taken at the reader.
+    const retired = await retireMembershipSubscriptions({
+      membershipId: membership.id,
+      linkedSubscriptionId: membership.stripeSubscriptionId,
+      customerIds: [membership.stripeCustomerId, customerId],
+      reason: `Replaced by in-person Terminal payment ${paymentIntentId}`,
+    });
+    if (retired.length > 0) {
+      console.log(
+        `[Terminal] Retired ${retired.join(", ")} for membership ${membership.id} before creating its replacement`
+      );
+    }
+
+    // Step 5: Attach the reusable payment method and set as default
     await stripe.paymentMethods.attach(paymentMethodId, { customer: customerId });
     await stripe.customers.update(customerId, {
       invoice_settings: { default_payment_method: paymentMethodId },
     });
-
-    // Step 4: Calculate when subscription should start (first period already paid)
-    const orgTimezone = org.timezone || "America/Los_Angeles";
-    const today = getTodayInOrgTimezone(orgTimezone);
-    let monthsCredited: number;
-    switch (billingFrequency) {
-      case "monthly": monthsCredited = 1; break;
-      case "biannual": monthsCredited = 6; break;
-      case "annual": monthsCredited = 12; break;
-      default: monthsCredited = 1;
-    }
 
     // trial_end = today + months credited (first charge already paid at Terminal)
     const trialEndDate = new Date(today + "T00:00:00Z");
@@ -145,7 +337,7 @@ export async function POST(req: Request) {
     const minTrialEnd = Math.floor(Date.now() / 1000) + 48 * 3600;
     const effectiveTrialEnd = Math.max(trialEnd, minTrialEnd);
 
-    // Step 5: Create subscription for recurring billing
+    // Step 6: Create subscription for recurring billing
     const connectId = org.stripeConnectId && org.stripeOnboarded ? org.stripeConnectId : undefined;
     const { subscription } = await createMembershipSubscription({
       customerId,
@@ -163,105 +355,13 @@ export async function POST(req: Request) {
       trialEnd: effectiveTrialEnd,
     });
 
-    // Step 6: Record payment records and credit membership
-    const supabase = createServiceRoleClient();
-    const duesFees = calculateFees(duesAmountCents, platformFeeDollars, org.passFeesToMember);
-
-    const todayDate = new Date(today + "T00:00:00Z");
-
-    // Generate invoice metadata for the dues payment
-    const invoiceMetadata = await generateAdHocInvoiceMetadata(
-      organizationId,
-      today,
-      monthsCredited,
-      orgTimezone,
-      supabase
-    );
-
-    // Create dues payment record
-    const { data: duesPayment, error: duesPaymentErr } = await supabase
-      .from("payments")
-      .insert({
-        organization_id: organizationId,
-        membership_id: membershipId,
-        member_id: memberId,
-        type: "dues",
-        method: "stripe",
-        status: "pending",
-        amount: duesAmount,
-        stripe_fee: duesFees.breakdown.stripeFee,
-        platform_fee: duesFees.breakdown.platformFee,
-        total_charged: duesFees.breakdown.chargeAmount,
-        net_amount: duesFees.netAmountCents / 100,
-        months_credited: monthsCredited,
-        invoice_number: invoiceMetadata.invoiceNumber,
-        due_date: invoiceMetadata.dueDate,
-        period_start: invoiceMetadata.periodStart,
-        period_end: invoiceMetadata.periodEnd,
-        period_label: invoiceMetadata.periodLabel,
-        stripe_payment_intent_id: paymentIntentId,
-        stripe_payment_method_type: "card_present",
-        notes: "In-person payment via Terminal",
-      })
-      .select()
-      .single();
-
-    if (duesPaymentErr || !duesPayment) {
-      console.error("Failed to create dues payment record:", duesPaymentErr);
-      // Don't fail — subscription is already created
-    }
-
-    // Settle the dues payment (credits months, updates next_payment_due)
-    let settleResult = null;
-    if (duesPayment) {
-      settleResult = await settlePayment({
-        paymentId: duesPayment.id,
-        method: "stripe",
-        paidAt: new Date().toISOString(),
-        notes: "In-person payment via Terminal",
-        stripePaymentIntentId: paymentIntentId,
-        supabase,
-      });
-    }
-
-    // Handle enrollment fee payment record if applicable
-    if (includeEnrollmentFee && enrollmentFeeCents > 0) {
-      // Platform fee applies to dues only — never to the enrollment fee. Use
-      // the gross-up flag recorded at charge time (collect-payment) so the
-      // payment row matches what the reader actually charged; older PIs
-      // without the key fall back to the org setting.
-      const passFeesOnEnrollment = enrollmentPassesFeesFromMetadata(pi.metadata, org);
-      const enrollFees = calculateFees(enrollmentFeeCents, 0, passFeesOnEnrollment);
-
-      await supabase.from("payments").insert({
-        organization_id: organizationId,
-        membership_id: membershipId,
-        member_id: memberId,
-        type: "enrollment_fee",
-        method: "stripe",
-        status: "completed",
-        amount: enrollmentFeeCents / 100,
-        stripe_fee: enrollFees.breakdown.stripeFee,
-        platform_fee: enrollFees.breakdown.platformFee,
-        total_charged: enrollFees.breakdown.chargeAmount,
-        net_amount: enrollFees.netAmountCents / 100,
-        months_credited: 0,
-        stripe_payment_intent_id: paymentIntentId,
-        stripe_payment_method_type: "card_present",
-        notes: "Enrollment fee collected in-person via Terminal",
-        paid_at: new Date().toISOString(),
-      });
-    }
-
-    // Step 7: Update membership with subscription + payment details
-    const subscriptionDay = Math.min(todayDate.getDate(), 28);
+    // Step 7: Point the membership at the new subscription and card
     await MembershipsService.update({
       id: membershipId,
       stripeCustomerId: customerId,
       stripeSubscriptionId: subscription.id,
       subscriptionStatus: subscription.status === "trialing" ? "trialing" : "active",
       autoPayEnabled: true,
-      billingAnniversaryDay: subscriptionDay,
       paymentMethod: {
         type: "card",
         last4,
@@ -270,6 +370,76 @@ export async function POST(req: Request) {
       ...(includeEnrollmentFee && { enrollmentFeeStatus: "paid" as const }),
     });
 
+    // Step 8: Enrollment fee payment record if applicable (once per charge)
+    if (includeEnrollmentFee && enrollmentFeeCents > 0) {
+      const { data: existingFee } = await db
+        .from("payments")
+        .select("id")
+        .eq("stripe_payment_intent_id", paymentIntentId)
+        .eq("type", "enrollment_fee")
+        .limit(1)
+        .maybeSingle();
+
+      if (!existingFee) {
+        // Platform fee applies to dues only — never to the enrollment fee. Use
+        // the gross-up flag recorded at charge time (collect-payment) so the
+        // payment row matches what the reader actually charged; older PIs
+        // without the key fall back to the org setting.
+        const passFeesOnEnrollment = enrollmentPassesFeesFromMetadata(pi.metadata, org);
+        const enrollFees = calculateFees(enrollmentFeeCents, 0, passFeesOnEnrollment);
+
+        const { error: feeError } = await db.from("payments").insert({
+          organization_id: organizationId,
+          membership_id: membershipId,
+          member_id: memberId,
+          type: "enrollment_fee",
+          method: "stripe",
+          status: "completed",
+          amount: enrollmentFeeCents / 100,
+          stripe_fee: enrollFees.breakdown.stripeFee,
+          platform_fee: enrollFees.breakdown.platformFee,
+          total_charged: enrollFees.breakdown.chargeAmount,
+          net_amount: enrollFees.netAmountCents / 100,
+          months_credited: 0,
+          stripe_payment_intent_id: paymentIntentId,
+          stripe_charge_id: chargeId,
+          stripe_payment_method_type: "card_present",
+          notes: "Enrollment fee collected in-person via Terminal",
+          paid_at: new Date().toISOString(),
+        });
+        if (feeError) {
+          throw new Error(`Failed to record the enrollment fee: ${feeError.message}`);
+        }
+      }
+    }
+
+    // Step 9: Settle the dues payment (credits months, updates next_payment_due).
+    // Last on purpose: a completed dues row is what tells a repeat call that
+    // everything above already happened.
+    const settleResult = await settlePayment({
+      paymentId: claim.paymentId,
+      method: "stripe",
+      paidAt: new Date().toISOString(),
+      notes: "In-person payment via Terminal",
+      stripePaymentIntentId: paymentIntentId,
+      supabase: db,
+    });
+    if (!settleResult.success) {
+      throw new Error(settleResult.error || "Failed to credit the payment");
+    }
+    claimedPaymentId = null;
+
+    // Billing day follows the day the card was tapped. Cosmetic if it fails:
+    // the charge is recorded and the subscription is live.
+    try {
+      await MembershipsService.update({
+        id: membershipId,
+        billingAnniversaryDay: Math.min(todayDate.getDate(), 28),
+      });
+    } catch (err) {
+      console.error("Terminal enrollment completed but billing day was not updated:", err);
+    }
+
     return NextResponse.json({
       success: true,
       subscriptionId: subscription.id,
@@ -277,12 +447,27 @@ export async function POST(req: Request) {
       paymentMethodLast4: last4,
       paymentMethodBrand: brand,
       monthsCredited,
-      membershipStatus: settleResult?.newStatus || "current",
-      paidMonths: settleResult?.newPaidMonths,
-      becameEligible: settleResult?.becameEligible || false,
+      membershipStatus: settleResult.newStatus || "current",
+      paidMonths: settleResult.newPaidMonths,
+      becameEligible: settleResult.becameEligible || false,
     });
   } catch (error) {
     console.error("Error completing Terminal enrollment:", error);
+
+    // Release the claim so the admin can retry straight away. Only an unsettled
+    // claim is removed; once the months are credited the row stays.
+    if (claimedPaymentId && supabase) {
+      try {
+        await supabase
+          .from("payments")
+          .delete()
+          .eq("id", claimedPaymentId)
+          .eq("status", "processing");
+      } catch (releaseError) {
+        console.error("Failed to release Terminal payment claim:", releaseError);
+      }
+    }
+
     const message = error instanceof Error ? error.message : "Failed to complete enrollment";
     return NextResponse.json({ error: message }, { status: 500 });
   }

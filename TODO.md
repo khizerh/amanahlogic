@@ -9,6 +9,38 @@ Last 2 fixed (2026-04-04):
 
 ---
 
+## Open as of 2026-12-09 (after the duplicate-subscription cleanup)
+
+Shipped that day: Terminal complete-enrollment fulfils a charge exactly once and replaces an existing
+subscription instead of adding a second; a replaced card follows to every subscription on the customer
+(a payer's relatives); invoice.paid settles the pre-created ACH row instead of inserting a twin; a dying
+stale subscription can no longer unlink a membership. Data fixed: Torab Torabi (3 subs → 1, 96 → 72 months),
+Ahmad Wali Faqirzada (duplicate sub cancelled), Farhad + Marwa Faqirzada ($133.08 past dues collected),
+Sharif Sayed (relinked), two stale ACH rows removed.
+
+### For Mohib
+- [ ] **Ahmad Wali Faqirzada overpaid $87.14** (two months, Oct + Nov, from the duplicate subscription).
+      The ledger already shows him paid through 2027-02-23 but Stripe still bills him 2026-12-23.
+      Either refund $87.14 and pull the ledger back two months, or apply it as credit by pushing his
+      subscription's next charge to 2027-02-23 (`trial_end`). Nothing breaks if left: he just stays two months ahead.
+- [ ] **Sharif Sayed**: the member page says Samir Sayed pays for him, but his subscription is on his own
+      Stripe customer with the card tapped at the reader on 2026-11-05 (Samir's saved card had declined).
+      Confirm which card should be charged $507.01 on 2027-11-04.
+- [ ] Abdul Torabi (sponsored by Torab Torabi) is pending with no subscription and nothing collected.
+
+### Code, not urgent
+- [ ] Terminal on a sponsored member puts the subscription on the member's own customer and leaves
+      `payer_member_id` set. Decide: put it on the payer's customer, or clear the payer.
+- [ ] `settlePayment` reads `paid_months` then writes it back. Two payments for one membership settling
+      within ~200ms of each other can drop a month (past-due recovery pays invoices back-to-back).
+      Not seen in the data. Fix = compare-and-set on the membership update, or an RPC.
+- [ ] Terminal sets the new subscription's first charge to today + the period paid, not to the ledger's
+      `next_payment_due`. A member paying ahead or behind at the reader drifts from the ledger by that gap.
+- [ ] `npm audit`: dev-only highs left (ws, vite, zod) have non-major fixes via `npm audit fix`.
+      Never `--omit=dev`. Marwa Faqirzada's ledger runs one month ahead of Stripe (import-era, cosmetic).
+
+---
+
 ## Open as of 2026-11-09 (parked — nothing in flight)
 
 ### Money (Khizer's, not Mohib's)

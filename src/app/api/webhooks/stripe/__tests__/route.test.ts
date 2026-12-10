@@ -10,6 +10,7 @@ const {
   mockPaymentMethodsRetrieve,
   mockInvoicesUpdate,
   mockInvoicesList,
+  mockInvoicesRetrieve,
   mockCustomersUpdate,
   mockPricesCreate,
   mockSubscriptionsCreate,
@@ -31,6 +32,7 @@ const {
   supabaseQueues,
   supabaseInsertCalls,
   supabaseUpdateCalls,
+  supabaseFilterCalls,
 } = vi.hoisted(() => {
   // Set env vars inside hoisted block so they're available when route.ts module loads
   process.env.STRIPE_SECRET_KEY = "sk_test_mock";
@@ -42,6 +44,7 @@ const {
     mockPaymentMethodsRetrieve: vi.fn(),
     mockInvoicesUpdate: vi.fn(),
     mockInvoicesList: vi.fn(),
+    mockInvoicesRetrieve: vi.fn(),
     mockCustomersUpdate: vi.fn(),
     mockPricesCreate: vi.fn(),
     mockSubscriptionsCreate: vi.fn(),
@@ -63,6 +66,7 @@ const {
     supabaseQueues: {} as Record<string, Array<{ data?: unknown; error?: { message: string; code?: string } | null }>>,
     supabaseInsertCalls: [] as Array<{ table: string; data: unknown }>,
     supabaseUpdateCalls: [] as Array<{ table: string; data: unknown }>,
+    supabaseFilterCalls: [] as Array<{ table: string; method: string; args: unknown[] }>,
   };
 });
 
@@ -82,7 +86,7 @@ vi.mock("stripe", async (importOriginal) => {
       create: mockSubscriptionsCreate,
     },
     paymentMethods: { retrieve: mockPaymentMethodsRetrieve },
-    invoices: { update: mockInvoicesUpdate, list: mockInvoicesList },
+    invoices: { update: mockInvoicesUpdate, list: mockInvoicesList, retrieve: mockInvoicesRetrieve },
     customers: { update: mockCustomersUpdate },
     prices: { create: mockPricesCreate },
     paymentIntents: { create: mockPaymentIntentsCreate, retrieve: mockPaymentIntentsRetrieve },
@@ -137,6 +141,7 @@ function resetQueues() {
   }
   supabaseInsertCalls.length = 0;
   supabaseUpdateCalls.length = 0;
+  supabaseFilterCalls.length = 0;
 }
 
 function buildChain(table: string) {
@@ -144,7 +149,10 @@ function buildChain(table: string) {
   const chainMethods = ["select", "eq", "neq", "not", "or", "is", "in", "gte", "order", "limit"];
 
   for (const method of chainMethods) {
-    chain[method] = vi.fn(() => chain);
+    chain[method] = vi.fn((...args: unknown[]) => {
+      supabaseFilterCalls.push({ table, method, args });
+      return chain;
+    });
   }
 
   chain.insert = vi.fn((data: unknown) => {
@@ -578,6 +586,89 @@ describe("Stripe Webhook Route POST", () => {
       expect((membershipUpdate!.data as Record<string, unknown>).subscription_status).toBe("canceled");
       expect((membershipUpdate!.data as Record<string, unknown>).auto_pay_enabled).toBe(false);
     });
+  });
+
+  describe("stale subscription events (a membership that has moved on)", () => {
+    const guardFor = (subId: string) => `stripe_subscription_id.is.null,stripe_subscription_id.eq.${subId}`;
+    const membershipGuards = () =>
+      supabaseFilterCalls.filter((c) => c.table === "memberships" && c.method === "or").map((c) => c.args[0]);
+
+    it("a deleted subscription only unlinks a membership that still points at it", async () => {
+      const event = createStripeEvent("customer.subscription.deleted", {
+        id: "sub_duplicate",
+        metadata: { membership_id: "mem_has_live_sub" },
+      });
+      mockConstructEvent.mockReturnValueOnce(event);
+
+      enqueueResult("stripe_webhook_events", { data: null });
+      // Guard matched no row: the membership is linked to a different subscription.
+      enqueueResult("memberships", { data: [], error: null });
+      enqueueResult("stripe_webhook_events", { data: null, error: null });
+
+      await POST(createMockRequest());
+
+      expect(membershipGuards()).toEqual([guardFor("sub_duplicate")]);
+      expect(NextResponse.json).toHaveBeenCalledWith({ received: true });
+    });
+
+    it("an expired first attempt cannot overwrite the subscription that replaced it", async () => {
+      // Assign-payer charge declines -> incomplete sub. Member pays in person ->
+      // new sub. 23h later the incomplete one expires, carrying the same membership_id.
+      const event = createStripeEvent("customer.subscription.updated", {
+        id: "sub_abandoned",
+        status: "incomplete_expired",
+        metadata: { membership_id: "mem_paid_in_person" },
+      });
+      mockConstructEvent.mockReturnValueOnce(event);
+
+      enqueueResult("stripe_webhook_events", { data: null });
+      enqueueResult("memberships", { data: [], error: null });
+      enqueueResult("stripe_webhook_events", { data: null, error: null });
+
+      await POST(createMockRequest());
+
+      expect(membershipGuards()).toEqual([guardFor("sub_abandoned")]);
+      expect(NextResponse.json).toHaveBeenCalledWith({ received: true });
+    });
+
+    it("a canceled status is guarded the same way", async () => {
+      const event = createStripeEvent("customer.subscription.updated", {
+        id: "sub_old",
+        status: "canceled",
+        metadata: { membership_id: "mem_x" },
+      });
+      mockConstructEvent.mockReturnValueOnce(event);
+
+      enqueueResult("stripe_webhook_events", { data: null });
+      enqueueResult("memberships", { data: [{ id: "mem_x" }], error: null });
+      enqueueResult("stripe_webhook_events", { data: null, error: null });
+
+      await POST(createMockRequest());
+
+      expect(membershipGuards()).toEqual([guardFor("sub_old")]);
+    });
+
+    it.each(["active", "trialing", "past_due", "unpaid", "incomplete", "paused"])(
+      "a %s subscription still links itself to the membership, unguarded",
+      async (status) => {
+        const event = createStripeEvent("customer.subscription.updated", {
+          id: "sub_live",
+          status,
+          metadata: { membership_id: "mem_live" },
+        });
+        mockConstructEvent.mockReturnValueOnce(event);
+
+        enqueueResult("stripe_webhook_events", { data: null });
+        enqueueResult("memberships", { data: [{ id: "mem_live" }], error: null });
+        enqueueResult("stripe_webhook_events", { data: null, error: null });
+
+        await POST(createMockRequest());
+
+        expect(membershipGuards()).toEqual([]);
+        const update = supabaseUpdateCalls.find((c) => c.table === "memberships");
+        expect((update!.data as Record<string, unknown>).stripe_subscription_id).toBe("sub_live");
+      }
+    );
   });
 
   describe("customer.subscription.created", () => {
@@ -1314,8 +1405,29 @@ describe("Stripe Webhook Route POST", () => {
 
       await POST(createMockRequest());
 
-      expect(mockRecoverPastDueSubscriptions).toHaveBeenCalledWith({ customerId: "cus_1", paymentMethodId: "pm_new" });
+      expect(mockRecoverPastDueSubscriptions).toHaveBeenCalledWith({
+        customerId: "cus_1",
+        paymentMethodId: "pm_new",
+        previousPaymentMethodId: "pm_old",
+      });
       expect(NextResponse.json).toHaveBeenCalledWith({ received: true });
+    });
+
+    it("customer.updated from no card to a first card has no replaced card to pass", async () => {
+      const event = createStripeEvent(
+        "customer.updated",
+        { id: "cus_1", invoice_settings: { default_payment_method: { id: "pm_first" } } },
+        {},
+        { invoice_settings: { default_payment_method: null } }
+      );
+      mockConstructEvent.mockReturnValueOnce(event);
+      mockRecoverPastDueSubscriptions.mockResolvedValue({ subscriptionsChecked: 0, invoicesPaid: [], invoicesFailed: [] });
+      enqueueResult("stripe_webhook_events", { data: null });
+      enqueueResult("stripe_webhook_events", { data: null, error: null });
+
+      await POST(createMockRequest());
+
+      expect(mockRecoverPastDueSubscriptions).toHaveBeenCalledWith({ customerId: "cus_1", paymentMethodId: "pm_first" });
     });
 
     it("customer.updated without invoice_settings change does not trigger recovery", async () => {
@@ -1357,7 +1469,11 @@ describe("Stripe Webhook Route POST", () => {
       await POST(createMockRequest());
 
       expect(supabaseUpdateCalls.some((c) => c.table === "memberships")).toBe(true);
-      expect(mockRecoverPastDueSubscriptions).toHaveBeenCalledWith({ customerId: "cus_1", paymentMethodId: "pm_new" });
+      expect(mockRecoverPastDueSubscriptions).toHaveBeenCalledWith({
+        customerId: "cus_1",
+        paymentMethodId: "pm_new",
+        previousPaymentMethodId: "pm_old",
+      });
     });
 
     it("customer.subscription.updated without previous_attributes does not trigger recovery", async () => {
@@ -1631,6 +1747,111 @@ describe("Stripe Webhook Route POST", () => {
           method: "stripe",
         })
       );
+    });
+  });
+
+  describe("invoice.paid when the payload omits the payment intent (Basil/Clover)", () => {
+    const paymentsFilters = (method: string) =>
+      supabaseFilterCalls.filter((c) => c.table === "payments" && c.method === method).map((c) => c.args);
+
+    it("settles the pre-created ACH row instead of inserting a second one", async () => {
+      const event = createStripeEvent("invoice.paid", {
+        id: "inv_ach_first",
+        subscription: "sub_ach_first",
+        amount_paid: 4357,
+        metadata: {},
+        subscription_details: { metadata: {} },
+        billing_reason: "subscription_create",
+        // no payment_intent on the payload
+      });
+      mockConstructEvent.mockReturnValueOnce(event);
+      mockInvoicesRetrieve.mockResolvedValueOnce({
+        id: "inv_ach_first",
+        payments: { data: [{ payment: { payment_intent: "pi_ach_first" } }] },
+      });
+
+      enqueueResult("stripe_webhook_events", { data: null });
+      enqueueResult("memberships", {
+        data: { id: "mem_ach_first", organization_id: "org_1", member_id: "mbr_1" },
+      });
+      // No completed dues row yet
+      enqueueResult("payments", { data: null });
+      // The row setup_intent.succeeded created while the bank debit was in transit
+      enqueueResult("payments", {
+        data: { id: "pay_ach_processing", notes: "First subscription payment - Invoice ABC-0001 (ACH processing)" },
+      });
+      mockSettlePayment.mockResolvedValueOnce({ success: true, newPaidMonths: 1, newStatus: "current" });
+      enqueueResult("stripe_webhook_events", { data: null, error: null });
+
+      await POST(createMockRequest());
+
+      expect(mockInvoicesRetrieve).toHaveBeenCalledWith("inv_ach_first", { expand: ["payments"] });
+      expect(mockSettlePayment).toHaveBeenCalledTimes(1);
+      expect(mockSettlePayment).toHaveBeenCalledWith(
+        expect.objectContaining({
+          paymentId: "pay_ach_processing",
+          stripePaymentIntentId: "pi_ach_first",
+          notes: "First subscription payment - Invoice ABC-0001",
+        })
+      );
+      // No second row
+      expect(supabaseInsertCalls.filter((c) => c.table === "payments")).toHaveLength(0);
+      // The settled row is tied to its invoice
+      expect(supabaseUpdateCalls).toContainEqual({ table: "payments", data: { stripe_invoice_id: "inv_ach_first" } });
+      expect(NextResponse.json).toHaveBeenCalledWith({ received: true });
+    });
+
+    it("matches an already-recorded invoice by invoice id or payment intent, dues rows only", async () => {
+      const event = createStripeEvent("invoice.paid", {
+        id: "inv_redelivered",
+        subscription: "sub_r",
+        amount_paid: 4357,
+        metadata: {},
+        subscription_details: { metadata: {} },
+      });
+      mockConstructEvent.mockReturnValueOnce(event);
+      mockInvoicesRetrieve.mockResolvedValueOnce({
+        id: "inv_redelivered",
+        payments: { data: [{ payment: { payment_intent: { id: "pi_r" } } }] },
+      });
+
+      enqueueResult("stripe_webhook_events", { data: null });
+      enqueueResult("memberships", { data: { id: "mem_r", organization_id: "org_1", member_id: "mbr_1" } });
+      enqueueResult("payments", { data: { id: "pay_already_there" } });
+      enqueueResult("stripe_webhook_events", { data: null, error: null });
+
+      await POST(createMockRequest());
+
+      expect(paymentsFilters("or")).toEqual([
+        ["stripe_invoice_id.eq.inv_redelivered,stripe_payment_intent_id.eq.pi_r"],
+      ]);
+      // An enrollment fee charged on the same first invoice shares the PI. It must
+      // not make the dues look paid.
+      expect(paymentsFilters("eq")).toContainEqual(["type", "dues"]);
+      expect(mockSettlePayment).not.toHaveBeenCalled();
+      expect(supabaseInsertCalls.filter((c) => c.table === "payments")).toHaveLength(0);
+    });
+
+    it("falls back to invoice-id matching when Stripe cannot be asked for the payment intent", async () => {
+      const event = createStripeEvent("invoice.paid", {
+        id: "inv_no_pi",
+        subscription: "sub_n",
+        amount_paid: 4357,
+        metadata: {},
+        subscription_details: { metadata: {} },
+      });
+      mockConstructEvent.mockReturnValueOnce(event);
+      mockInvoicesRetrieve.mockRejectedValueOnce(new Error("Stripe is down"));
+
+      enqueueResult("stripe_webhook_events", { data: null });
+      enqueueResult("memberships", { data: { id: "mem_n", organization_id: "org_1", member_id: "mbr_1" } });
+      enqueueResult("payments", { data: { id: "pay_by_invoice" } });
+      enqueueResult("stripe_webhook_events", { data: null, error: null });
+
+      await POST(createMockRequest());
+
+      expect(paymentsFilters("or")).toEqual([["stripe_invoice_id.eq.inv_no_pi"]]);
+      expect(NextResponse.json).toHaveBeenCalledWith({ received: true });
     });
   });
 

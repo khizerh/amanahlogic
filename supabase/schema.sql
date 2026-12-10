@@ -589,6 +589,8 @@ CREATE INDEX IF NOT EXISTS idx_payments_stripe_payment_intent_id ON public.payme
 
 CREATE INDEX IF NOT EXISTS idx_payments_type ON public.payments USING btree (type);
 
+CREATE UNIQUE INDEX payments_terminal_dues_pi_key ON public.payments USING btree (stripe_payment_intent_id) WHERE ((type = 'dues'::text) AND (stripe_payment_method_type = 'card_present'::text) AND (stripe_payment_intent_id IS NOT NULL));
+
 CREATE INDEX IF NOT EXISTS idx_plans_is_active ON public.plans USING btree (is_active) WHERE (is_active = true);
 
 CREATE INDEX IF NOT EXISTS idx_plans_organization_id ON public.plans USING btree (organization_id);

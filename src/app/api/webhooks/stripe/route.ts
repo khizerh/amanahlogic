@@ -219,7 +219,8 @@ export async function POST(req: Request) {
             typeof subscription.customer === "string" ? subscription.customer : subscription.customer.id,
             typeof subscription.default_payment_method === "string"
               ? subscription.default_payment_method
-              : subscription.default_payment_method?.id ?? null
+              : subscription.default_payment_method?.id ?? null,
+            paymentMethodIdOf(prev.default_payment_method)
           );
         }
         break;
@@ -232,7 +233,12 @@ export async function POST(req: Request) {
         const prev = (event.data as { previous_attributes?: Record<string, unknown> }).previous_attributes;
         if (prev && "invoice_settings" in prev) {
           const def = customer.invoice_settings?.default_payment_method;
-          await handlePaymentMethodReplaced(customer.id, typeof def === "string" ? def : def?.id ?? null);
+          const prevSettings = prev.invoice_settings as { default_payment_method?: unknown } | null | undefined;
+          await handlePaymentMethodReplaced(
+            customer.id,
+            typeof def === "string" ? def : def?.id ?? null,
+            paymentMethodIdOf(prevSettings?.default_payment_method)
+          );
         }
         break;
       }
@@ -318,15 +324,37 @@ export async function POST(req: Request) {
   }
 }
 
+/** A payment method reference as it appears in event payloads: an id, an expanded object, or nothing. */
+function paymentMethodIdOf(value: unknown): string | null {
+  if (typeof value === "string") return value;
+  if (value && typeof value === "object" && "id" in value && typeof value.id === "string") return value.id;
+  return null;
+}
+
 /**
  * A customer put a new payment method on file. If Stripe had exhausted retries
  * on one of their subscriptions (dunning = leave past_due), point it at the new
- * method and pay the open invoices. Never fails the webhook: a decline on the
- * new card is logged and the daily overdue cron keeps chasing.
+ * method and pay the open invoices. Their other subscriptions still pinned to
+ * the replaced card (a payer's relatives) move to the new one too. Never fails
+ * the webhook: a decline on the new card is logged and the daily overdue cron
+ * keeps chasing.
  */
-async function handlePaymentMethodReplaced(customerId: string, paymentMethodId: string | null) {
+async function handlePaymentMethodReplaced(
+  customerId: string,
+  paymentMethodId: string | null,
+  previousPaymentMethodId: string | null = null
+) {
   try {
-    const result = await recoverPastDueSubscriptions({ customerId, paymentMethodId });
+    const result = await recoverPastDueSubscriptions({
+      customerId,
+      paymentMethodId,
+      ...(previousPaymentMethodId ? { previousPaymentMethodId } : {}),
+    });
+    if (result.subscriptionsRepointed?.length) {
+      console.log(
+        `[Webhook] Moved ${result.subscriptionsRepointed.length} subscription(s) on ${customerId} to the new card`
+      );
+    }
     if (result.subscriptionsChecked > 0) {
       console.log(
         `[Webhook] Past-due recovery for ${customerId}: paid ${result.invoicesPaid.length} invoice(s)` +
@@ -521,7 +549,7 @@ async function handleSubscriptionUpdate(
 
   console.log(`[Webhook] Updating subscription status to ${localStatus} for membership ${metadata.membership_id}`);
 
-  const { error } = await supabase
+  let query = supabase
     .from("memberships")
     .update({
       stripe_subscription_id: subscription.id,
@@ -535,12 +563,37 @@ async function handleSubscriptionUpdate(
     })
     .eq("id", metadata.membership_id);
 
+  // A subscription that just died only speaks for the membership if the
+  // membership still points at it. An abandoned attempt (e.g. a declined first
+  // charge that expires a day later) carries the same membership_id as the
+  // subscription that replaced it, and must not overwrite that link.
+  if (subscription.status === "canceled" || subscription.status === "incomplete_expired") {
+    query = query.or(staleSubscriptionGuard(subscription.id));
+  }
+
+  const { data: updated, error } = await query.select("id");
+
   if (error) {
     console.error("[Webhook] Failed to update membership subscription status:", error);
     throw error;
   }
 
+  if (Array.isArray(updated) && updated.length === 0) {
+    console.log(
+      `[Webhook] Ignored ${localStatus} for ${subscription.id}: membership ${metadata.membership_id} is linked to a different subscription (or does not exist)`
+    );
+    return;
+  }
+
   console.log(`[Webhook] Membership ${metadata.membership_id} subscription status updated to ${localStatus}`);
+}
+
+/**
+ * PostgREST filter: the membership has no subscription linked, or is linked to
+ * this one. Stripe subscription ids are [A-Za-z0-9_], safe to interpolate.
+ */
+function staleSubscriptionGuard(subscriptionId: string): string {
+  return `stripe_subscription_id.is.null,stripe_subscription_id.eq.${subscriptionId}`;
 }
 
 /**
@@ -560,8 +613,11 @@ async function handleSubscriptionDeleted(
 
   console.log(`[Webhook] Subscription deleted for membership ${metadata.membership_id}`);
 
-  // IMPORTANT: Clear stripe_subscription_id so the record doesn't look tied to Stripe
-  const { error } = await supabase
+  // IMPORTANT: Clear stripe_subscription_id so the record doesn't look tied to Stripe.
+  // Only when the membership still points at THIS subscription (or at none): a
+  // duplicate or replaced subscription being cancelled shares the membership_id
+  // of the live one and must not turn the member's auto-pay off.
+  const { data: updated, error } = await supabase
     .from("memberships")
     .update({
       stripe_subscription_id: null, // Clear the subscription ID
@@ -569,11 +625,20 @@ async function handleSubscriptionDeleted(
       auto_pay_enabled: false,
       updated_at: new Date().toISOString(),
     })
-    .eq("id", metadata.membership_id);
+    .eq("id", metadata.membership_id)
+    .or(staleSubscriptionGuard(subscription.id))
+    .select("id");
 
   if (error) {
     console.error("[Webhook] Failed to update membership after subscription deletion:", error);
     throw error;
+  }
+
+  if (Array.isArray(updated) && updated.length === 0) {
+    console.log(
+      `[Webhook] Ignored deletion of ${subscription.id}: membership ${metadata.membership_id} is linked to a different subscription (or does not exist)`
+    );
+    return;
   }
 
   console.log(`[Webhook] Membership ${metadata.membership_id} subscription cleared and marked as canceled`);
@@ -808,17 +873,40 @@ async function handleInvoicePaid(
   }
 
   const amount = duesAmountCents / 100;
-  const paymentIntentId = extractInvoicePaymentIntentId(invoice);
+
+  // Resolve the payment intent BEFORE looking anything up. Newer Stripe API
+  // versions (Basil/Clover) omit it from the invoice.paid payload, so re-fetch
+  // with payments expanded. Without it the lookups below cannot see a row that
+  // was pre-created for this charge (ACH in transit), and a second row gets
+  // inserted beside it while the first sits in "processing" forever.
+  let paymentIntentId = extractInvoicePaymentIntentId(invoice);
+  if (!paymentIntentId && stripe) {
+    try {
+      const fresh = (await stripe.invoices.retrieve(invoice.id, {
+        expand: ["payments"],
+      })) as InvoiceWithSubscription;
+      paymentIntentId = extractInvoicePaymentIntentId(fresh);
+    } catch {
+      // Non-fatal — matching falls back to the invoice id, and a new row will lack a PI id.
+    }
+  }
 
   console.log(`[Webhook] Invoice paid: $${amount} for membership ${membershipId}`);
 
-  // Check if payment already exists for this invoice (idempotency at payment level)
+  // Check if dues for this invoice were already recorded (idempotency at payment level).
+  // Dues rows only: an enrollment fee collected on the same first invoice shares
+  // its payment intent, and must not make the dues look already paid.
+  const sameCharge = [`stripe_invoice_id.eq.${invoice.id}`];
+  if (paymentIntentId) sameCharge.push(`stripe_payment_intent_id.eq.${paymentIntentId}`);
+
   const { data: existingCompleted } = await supabase
     .from("payments")
     .select("id")
-    .or(`stripe_payment_intent_id.eq.${paymentIntentId}`)
+    .or(sameCharge.join(","))
     .eq("membership_id", membershipId)
+    .eq("type", "dues")
     .eq("status", "completed")
+    .limit(1)
     .maybeSingle();
 
   if (existingCompleted) {
@@ -831,18 +919,24 @@ async function handleInvoicePaid(
   if (paymentIntentId) {
     const { data: pendingPayment } = await supabase
       .from("payments")
-      .select("id")
+      .select("id, notes")
       .eq("stripe_payment_intent_id", paymentIntentId)
       .eq("membership_id", membershipId)
+      .eq("type", "dues")
       .in("status", ["pending", "processing"])
+      .order("created_at", { ascending: true })
+      .limit(1)
       .maybeSingle();
 
     if (pendingPayment) {
       console.log(`[Webhook] Found pending payment ${pendingPayment.id} for intent ${paymentIntentId}, settling`);
+      const pendingNotes = typeof pendingPayment.notes === "string" ? pendingPayment.notes : null;
       const result = await settlePayment({
         paymentId: pendingPayment.id,
         method: "stripe",
         paidAt: new Date().toISOString(),
+        // settlePayment overwrites notes; keep the invoice reference the row was created with.
+        ...(pendingNotes ? { notes: pendingNotes.replace(" (ACH processing)", "") } : {}),
         stripePaymentIntentId: paymentIntentId,
         supabase,
       });
@@ -850,6 +944,15 @@ async function handleInvoicePaid(
       if (!result.success) {
         console.error("[Webhook] Failed to settle pending payment:", result.error);
         throw new Error(result.error || "Settlement failed");
+      }
+
+      // Tie the row to its invoice so a redelivery matches it by invoice id too.
+      const { error: linkError } = await supabase
+        .from("payments")
+        .update({ stripe_invoice_id: invoice.id })
+        .eq("id", pendingPayment.id);
+      if (linkError) {
+        console.error(`[Webhook] Settled payment ${pendingPayment.id} but could not record its invoice id:`, linkError);
       }
 
       console.log(`[Webhook] Payment settled: ${pendingPayment.id}, new paid_months: ${result.newPaidMonths}, status: ${result.newStatus}`);
@@ -991,21 +1094,9 @@ async function handleInvoicePaid(
     notes += " (via Connect)";
   }
 
-  // Resolve the payment intent. Newer Stripe API versions (Basil/Clover) omit the
-  // PI from the invoice.paid payload — re-fetch with payments expanded so the row
-  // can be linked back to Stripe (mirrors handleInvoiceFailed). Without this, dues
-  // rows land with a null stripe_payment_intent_id and can't be refunded in-app.
-  let resolvedPaymentIntentId = paymentIntentId;
-  if (!resolvedPaymentIntentId && stripe) {
-    try {
-      const fresh = (await stripe.invoices.retrieve(invoice.id, {
-        expand: ["payments"],
-      })) as InvoiceWithSubscription;
-      resolvedPaymentIntentId = extractInvoicePaymentIntentId(fresh);
-    } catch {
-      // Non-fatal — record will lack PI ID.
-    }
-  }
+  // Resolved at the top of this handler (re-fetched when the payload omits it),
+  // so the row can be linked back to Stripe and refunded in-app.
+  const resolvedPaymentIntentId = paymentIntentId;
 
   // Derive payment method type + charge id from the payment intent
   let invoicePaymentMethodType: string | null = null;

@@ -1017,6 +1017,126 @@ export async function cancelSubscription(subscriptionId: string): Promise<boolea
   }
 }
 
+/** Statuses in which a subscription can still bill (or start billing) the customer. */
+const BILLABLE_SUBSCRIPTION_STATUSES: Stripe.Subscription.Status[] = [
+  "active",
+  "trialing",
+  "past_due",
+  "unpaid",
+  "incomplete",
+  "paused",
+];
+
+/**
+ * Retire every subscription that can still bill for a membership, so a
+ * replacement can be created without the member ending up with two.
+ *
+ * Call this BEFORE creating the replacement and before changing the
+ * customer's default card: a default-card change triggers past-due recovery,
+ * which would pay the old subscription's open invoice on top of whatever was
+ * just collected.
+ *
+ * Looks in two places, because the membership row is not always right about
+ * where its subscription lives: the subscription the row points at, and every
+ * subscription tagged with this membership on the given customers (the
+ * member's own, and a payer's).
+ *
+ * For each one found: untag it (the webhook matches cancellations to a
+ * membership by metadata.membership_id and would otherwise unlink the
+ * replacement), cancel it, and void the invoices it left open.
+ *
+ * Throws if a cancellation fails. The caller must not go on to create a
+ * second subscription in that case.
+ */
+export async function retireMembershipSubscriptions(params: {
+  membershipId: string;
+  /** The subscription the membership row points at, if any. */
+  linkedSubscriptionId?: string | null;
+  /** Customers that may hold a subscription for this membership. */
+  customerIds: Array<string | null | undefined>;
+  /** Short note left on the retired subscription for whoever audits it later. */
+  reason: string;
+}): Promise<string[]> {
+  if (!stripe) {
+    throw new Error("Stripe is not configured");
+  }
+
+  const { membershipId, linkedSubscriptionId, reason } = params;
+  const candidates = new Map<string, Stripe.Subscription>();
+
+  if (linkedSubscriptionId) {
+    try {
+      const linked = await stripe.subscriptions.retrieve(linkedSubscriptionId);
+      // A linked subscription tagged for a different membership is not ours to cancel.
+      const taggedFor = linked.metadata?.membership_id;
+      if (!taggedFor || taggedFor === membershipId) {
+        candidates.set(linked.id, linked);
+      }
+    } catch (err) {
+      if (!isStripeResourceMissingError(err)) throw err;
+    }
+  }
+
+  const customerIds = [...new Set(params.customerIds.filter((id): id is string => !!id))];
+  for (const customerId of customerIds) {
+    try {
+      const subscriptions = await stripe.subscriptions.list({
+        customer: customerId,
+        status: "all",
+        limit: 100,
+      });
+      for (const sub of subscriptions.data) {
+        if (sub.metadata?.membership_id === membershipId) {
+          candidates.set(sub.id, sub);
+        }
+      }
+    } catch (err) {
+      if (!isStripeResourceMissingError(err)) throw err;
+    }
+  }
+
+  const retired: string[] = [];
+  for (const sub of candidates.values()) {
+    if (!BILLABLE_SUBSCRIPTION_STATUSES.includes(sub.status)) continue;
+
+    try {
+      await stripe.subscriptions.update(sub.id, {
+        metadata: {
+          membership_id: "",
+          replaced_membership_id: membershipId,
+          replaced_reason: reason.slice(0, 450),
+        },
+      });
+    } catch (err) {
+      // Stripe refuses some updates on half-created subscriptions. The webhook
+      // also ignores a dying subscription the membership no longer points at,
+      // so carry on to the cancel.
+      console.error(`[Stripe] Could not untag subscription ${sub.id} before cancelling:`, err);
+    }
+
+    await stripe.subscriptions.cancel(sub.id);
+    retired.push(sub.id);
+
+    try {
+      const openInvoices = await stripe.invoices.list({
+        subscription: sub.id,
+        status: "open",
+        limit: 100,
+      });
+      for (const invoice of openInvoices.data) {
+        await stripe.invoices.voidInvoice(invoice.id);
+      }
+    } catch (err) {
+      // Stripe stops collecting on a cancelled subscription's invoices, and
+      // recovery skips cancelled subscriptions, so a leftover open invoice
+      // cannot charge anyone. Leave it for a human to tidy.
+      console.error(`[Stripe] Could not void open invoices for retired subscription ${sub.id}:`, err);
+    }
+  }
+
+  return retired;
+}
+
 /**
  * Get a customer's default payment method
  */
@@ -1102,20 +1222,34 @@ export function describePaymentMethod(pm: Stripe.PaymentMethod): PaymentMethodDe
 
 export interface PastDueRecoveryResult {
   subscriptionsChecked: number;
+  /** Healthy subscriptions moved off the card that was replaced. */
+  subscriptionsRepointed: string[];
   invoicesPaid: string[];
   invoicesFailed: Array<{ invoiceId: string; error: string }>;
 }
 
 /**
- * After a customer puts a new payment method on file (Customer Portal, or an
- * admin-sent setup link), settle anything Stripe gave up on.
+ * After a customer puts a new payment method on file (Customer Portal, an
+ * admin-sent setup link, or a card tapped on the Terminal), bring every
+ * subscription on that customer along.
  *
- * With dunning set to "leave subscription past_due" instead of "cancel",
- * exhausted invoices stay open and Stripe never touches them again. This
- * points every past_due/unpaid subscription at the new payment method and pays
- * its open invoices oldest-first. Each successful payment fires invoice.paid,
- * which the webhook already turns into a payments row, so arrears for members
- * with a live subscription are collected with no app-side math.
+ * Two jobs:
+ *
+ * 1. Settle anything Stripe gave up on. With dunning set to "leave
+ *    subscription past_due" instead of "cancel", exhausted invoices stay open
+ *    and Stripe never touches them again. This points every past_due/unpaid
+ *    subscription at the new payment method and pays its open invoices
+ *    oldest-first. Each successful payment fires invoice.paid, which the
+ *    webhook already turns into a payments row, so arrears for members with a
+ *    live subscription are collected with no app-side math.
+ *
+ * 2. Move healthy subscriptions off the replaced card. A subscription carries
+ *    its own default payment method, which wins over the customer default. A
+ *    payer's customer holds one subscription per relative they pay for; if
+ *    only the payer's own subscription follows the new card, the relatives'
+ *    keep charging the dead one and go past_due at their next cycle. When the
+ *    replaced card is known, every active/trialing subscription still pinned
+ *    to it is repointed. Subscriptions on some other card are left alone.
  *
  * Declines are recorded, not thrown: a second bad card must not fail the
  * webhook that delivered the first good one.
@@ -1124,6 +1258,8 @@ export async function recoverPastDueSubscriptions(params: {
   customerId: string;
   /** New default payment method. When omitted, the customer default is used. */
   paymentMethodId?: string | null;
+  /** The card that was just replaced, when the caller knows it. */
+  previousPaymentMethodId?: string | null;
 }): Promise<PastDueRecoveryResult> {
   if (!stripe) {
     throw new Error("Stripe is not configured");
@@ -1131,6 +1267,7 @@ export async function recoverPastDueSubscriptions(params: {
 
   const result: PastDueRecoveryResult = {
     subscriptionsChecked: 0,
+    subscriptionsRepointed: [],
     invoicesPaid: [],
     invoicesFailed: [],
   };
@@ -1145,21 +1282,41 @@ export async function recoverPastDueSubscriptions(params: {
   }
   if (!paymentMethodId) return result;
 
+  const replacedPaymentMethodId =
+    params.previousPaymentMethodId && params.previousPaymentMethodId !== paymentMethodId
+      ? params.previousPaymentMethodId
+      : null;
+
   const subscriptions = await stripe.subscriptions.list({
     customer: params.customerId,
     status: "all",
-    limit: 20,
+    limit: 100,
   });
 
   for (const sub of subscriptions.data) {
-    if (sub.status !== "past_due" && sub.status !== "unpaid") continue;
     if (!sub.metadata?.membership_id) continue; // not one of ours
-    result.subscriptionsChecked += 1;
 
     const currentDefault =
       typeof sub.default_payment_method === "string"
         ? sub.default_payment_method
         : sub.default_payment_method?.id ?? null;
+
+    if (sub.status === "active" || sub.status === "trialing") {
+      if (replacedPaymentMethodId && currentDefault === replacedPaymentMethodId) {
+        try {
+          await stripe.subscriptions.update(sub.id, { default_payment_method: paymentMethodId });
+          result.subscriptionsRepointed.push(sub.id);
+        } catch (err) {
+          // One stubborn subscription must not stop the rest from being recovered.
+          console.error(`[Stripe] Failed to move subscription ${sub.id} to the new card:`, err);
+        }
+      }
+      continue;
+    }
+
+    if (sub.status !== "past_due" && sub.status !== "unpaid") continue;
+    result.subscriptionsChecked += 1;
+
     if (currentDefault !== paymentMethodId) {
       await stripe.subscriptions.update(sub.id, { default_payment_method: paymentMethodId });
     }

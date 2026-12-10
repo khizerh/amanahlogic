@@ -80,6 +80,10 @@ export function EnrollClient({ organization, plans }: EnrollClientProps) {
   const [processingPayment, setProcessingPayment] = useState(false);
   const [completingEnrollment, setCompletingEnrollment] = useState(false);
   const pollingRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  // Poll ticks overlap: several can be in flight when the charge flips to
+  // succeeded, and each one would otherwise start its own completion.
+  const autoCompletedPiRef = useRef<string | null>(null);
+  const completingRef = useRef(false);
 
   // Success state
   const [enrollmentResult, setEnrollmentResult] = useState<{
@@ -213,8 +217,11 @@ export function EnrollClient({ organization, plans }: EnrollClientProps) {
 
           if (statusData.status === "succeeded") {
             if (pollingRef.current) clearInterval(pollingRef.current);
+            // Auto-complete enrollment, once per charge. A tick that was already
+            // in flight when the interval was cleared lands here too.
+            if (autoCompletedPiRef.current === data.paymentIntentId) return;
+            autoCompletedPiRef.current = data.paymentIntentId;
             setPaymentStatus("succeeded");
-            // Auto-complete enrollment
             handleCompleteEnrollment(data.paymentIntentId);
           } else if (statusData.status === "canceled") {
             if (pollingRef.current) clearInterval(pollingRef.current);
@@ -241,9 +248,12 @@ export function EnrollClient({ organization, plans }: EnrollClientProps) {
 
   // Complete enrollment after payment succeeds
   const handleCompleteEnrollment = async (piId: string) => {
-    if (!selectedMember?.membership) return;
+    if (!selectedMember?.membership || !piId) return;
+    if (completingRef.current) return;
+    completingRef.current = true;
 
     setCompletingEnrollment(true);
+    setPaymentError("");
     setPaymentStatus("completing");
 
     try {
@@ -273,6 +283,7 @@ export function EnrollClient({ organization, plans }: EnrollClientProps) {
       setPaymentError(msg);
       setPaymentStatus("enrollment_failed");
     } finally {
+      completingRef.current = false;
       setCompletingEnrollment(false);
       setProcessingPayment(false);
     }
@@ -655,11 +666,20 @@ export function EnrollClient({ organization, plans }: EnrollClientProps) {
                       <p className="text-destructive mt-1">{paymentError}</p>
                       {paymentStatus === "enrollment_failed" && (
                         <p className="text-sm text-muted-foreground mt-2">
-                          The card was charged but subscription setup failed. Contact support.
+                          The card was charged but subscription setup failed. Retry setup below:
+                          the card will not be charged again. If it keeps failing, contact support.
                         </p>
                       )}
                     </div>
-                    <Button onClick={() => setStep("configure")}>Try Again</Button>
+                    {paymentStatus === "enrollment_failed" ? (
+                      // Retries finishing the SAME charge. Going back to "configure"
+                      // here would send a second charge to the reader.
+                      <Button onClick={() => handleCompleteEnrollment(paymentIntentId)}>
+                        Retry Setup
+                      </Button>
+                    ) : (
+                      <Button onClick={() => setStep("configure")}>Try Again</Button>
+                    )}
                   </>
                 )}
               </div>
