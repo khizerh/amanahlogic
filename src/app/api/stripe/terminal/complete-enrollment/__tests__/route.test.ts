@@ -8,7 +8,7 @@
  * and ended up with two, billed twice a month.
  */
 
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 // ---------------------------------------------------------------------------
 // Hoisted state + mocks
@@ -174,6 +174,8 @@ function membership(overrides: Record<string, unknown> = {}) {
     billingFrequency: "annual",
     status: "pending",
     paidMonths: 60,
+    nextPaymentDue: null,
+    billingAnniversaryDay: 2, // the day the record was created
     payerMemberId: null,
     payerRelationship: null,
     stripeCustomerId: null,
@@ -207,7 +209,14 @@ function paymentIntent(overrides: Record<string, unknown> = {}) {
 
 const duesRows = () => h.payments.filter((r) => r.type === "dues");
 
+afterEach(() => {
+  vi.useRealTimers();
+});
+
 beforeEach(() => {
+  // "Today" is 2026-12-09 in the org's timezone (see the invoice-generator mock).
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date("2026-12-09T20:00:00Z"));
   vi.clearAllMocks();
   h.payments.length = 0;
   h.order.length = 0;
@@ -217,6 +226,7 @@ beforeEach(() => {
   h.membershipsGetById.mockResolvedValue(membership());
   h.membershipsUpdate.mockImplementation(async (input: Record<string, unknown>) => {
     if (input.stripeSubscriptionId) h.order.push("link-membership");
+    else if (input.billingAnniversaryDay) h.order.push("set-billing-day");
     return {};
   });
   h.membersGetById.mockResolvedValue({ id: MEMBER, firstName: "Torab", middleName: null, lastName: "Torabi", email: null });
@@ -270,6 +280,7 @@ describe("POST /api/stripe/terminal/complete-enrollment", () => {
         subscriptionId: "sub_new_1",
         paymentMethodLast4: "0236",
         monthsCredited: 12,
+        nextChargeDate: "2027-12-09",
         paidMonths: 72,
       });
       expect(h.createMembershipSubscription).toHaveBeenCalledTimes(1);
@@ -345,6 +356,89 @@ describe("POST /api/stripe/terminal/complete-enrollment", () => {
       expect(feeRows[0]).toMatchObject({ amount: 500, status: "completed", months_credited: 0, stripe_payment_intent_id: PI });
       expect(h.membershipsUpdate).toHaveBeenCalledWith(expect.objectContaining({ enrollmentFeeStatus: "paid" }));
       expect(duesRows()).toHaveLength(1);
+    });
+  });
+
+  describe("when the new subscription takes its first automatic charge", () => {
+    const firstCharge = () => {
+      const args = h.createMembershipSubscription.mock.calls[0][0] as { trialEnd: number };
+      return new Date(args.trialEnd * 1000).toISOString();
+    };
+    const billingDayUpdates = () =>
+      h.membershipsUpdate.mock.calls
+        .map(([input]) => input as Record<string, unknown>)
+        .filter((input) => input.billingAnniversaryDay !== undefined)
+        .map((input) => ({ day: input.billingAnniversaryDay, withSubscriptionLink: !!input.stripeSubscriptionId }));
+
+    it("a member already paid ahead is charged when the ledger says dues are next owed (the Nov 2026 cases)", async () => {
+      // Paid through Feb 15, 2027; pays another year at the reader on Dec 9, 2026.
+      // The reader used to schedule Dec 9, 2027: ten weeks before the ledger's date.
+      h.membershipsGetById.mockResolvedValue(membership({ nextPaymentDue: "2027-02-15", billingAnniversaryDay: 15 }));
+
+      const res = await post();
+
+      expect(res.status).toBe(200);
+      expect(firstCharge()).toBe("2028-02-15T00:00:00.000Z");
+      expect(res.body.nextChargeDate).toBe("2028-02-15");
+      // The ledger keeps its billing day; Stripe follows the ledger.
+      expect(billingDayUpdates()).toEqual([]);
+    });
+
+    it("a member paid a full year ahead is charged two years out, not one", async () => {
+      h.membershipsGetById.mockResolvedValue(membership({ nextPaymentDue: "2027-12-09", billingAnniversaryDay: 9 }));
+
+      await post();
+
+      expect(firstCharge()).toBe("2028-12-09T00:00:00.000Z");
+    });
+
+    it("a first payment is charged a full period from today, and the ledger's cycle starts today", async () => {
+      // nextPaymentDue null, billing day 2 left over from when the record was made.
+      await post();
+
+      expect(firstCharge()).toBe("2027-12-09T00:00:00.000Z");
+      // Saved with the subscription link, before the payment is credited, so the
+      // ledger computes its first due date from the 9th and not the 2nd.
+      expect(billingDayUpdates()).toEqual([{ day: 9, withSubscriptionLink: true }]);
+      expect(h.order.indexOf("link-membership")).toBeLessThan(h.order.indexOf("settle"));
+    });
+
+    it("an overdue member is charged a full period from today, not on the ledger's nearer date", async () => {
+      // Three months behind. The ledger only reaches Sep 15, 2027 after this
+      // payment; charging then would be nine months after they paid for a year.
+      h.membershipsGetById.mockResolvedValue(membership({ nextPaymentDue: "2026-09-15", billingAnniversaryDay: 15 }));
+
+      const res = await post();
+
+      expect(firstCharge()).toBe("2027-12-09T00:00:00.000Z");
+      expect(res.body.nextChargeDate).toBe("2027-12-09");
+      // The payment is credited against the old cycle first; only then does the
+      // billing day move to the day Stripe will charge.
+      expect(billingDayUpdates()).toEqual([{ day: 9, withSubscriptionLink: false }]);
+      expect(h.order.indexOf("settle")).toBeLessThan(h.order.indexOf("set-billing-day"));
+    });
+
+    it("a monthly member far behind is charged next month, never within days", async () => {
+      h.membershipsGetById.mockResolvedValue(
+        membership({ billingFrequency: "monthly", nextPaymentDue: "2026-03-15", billingAnniversaryDay: 15 })
+      );
+
+      await post();
+
+      expect(firstCharge()).toBe("2027-01-09T00:00:00.000Z");
+    });
+
+    it("fails before charging anything to the ledger when the due date on the row is not a date", async () => {
+      h.membershipsGetById.mockResolvedValue(membership({ nextPaymentDue: "not-a-date" }));
+      const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+      const res = await post();
+
+      expect(res.status).toBe(500);
+      expect(h.payments).toHaveLength(0);
+      expect(h.createMembershipSubscription).not.toHaveBeenCalled();
+      expect(h.settlePayment).not.toHaveBeenCalled();
+      errorSpy.mockRestore();
     });
   });
 
@@ -504,9 +598,11 @@ describe("POST /api/stripe/terminal/complete-enrollment", () => {
     });
 
     it("never deletes a row that was already settled", async () => {
-      // Settle succeeds, then the cosmetic billing-day update throws: still a success.
+      // An overdue member: the billing day is updated after the payment is
+      // credited. Settle succeeds, then that cosmetic update throws: still a success.
+      h.membershipsGetById.mockResolvedValue(membership({ nextPaymentDue: "2026-09-15", billingAnniversaryDay: 15 }));
       h.membershipsUpdate.mockImplementation(async (input: Record<string, unknown>) => {
-        if (input.billingAnniversaryDay) throw new Error("db hiccup");
+        if (input.billingAnniversaryDay && !input.stripeSubscriptionId) throw new Error("db hiccup");
         return {};
       });
       const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});

@@ -31,7 +31,7 @@ import {
   WifiOff,
 } from "lucide-react";
 import { Organization, Plan, BillingFrequency, MemberWithMembership } from "@/lib/types";
-import { formatCurrency } from "@/lib/utils/formatters";
+import { formatCurrency, formatDate } from "@/lib/utils/formatters";
 
 // =============================================================================
 // Types
@@ -91,6 +91,7 @@ export function EnrollClient({ organization, plans }: EnrollClientProps) {
     cardLast4: string;
     cardBrand: string;
     monthsCredited: number;
+    nextChargeDate: string | null;
   } | null>(null);
 
   const selectedPlan = plans.find((p) => p.id === selectedPlanId);
@@ -276,6 +277,7 @@ export function EnrollClient({ organization, plans }: EnrollClientProps) {
         cardLast4: data.paymentMethodLast4,
         cardBrand: data.paymentMethodBrand,
         monthsCredited: data.monthsCredited,
+        nextChargeDate: data.nextChargeDate ?? null,
       });
       setStep("success");
     } catch (error) {
@@ -717,6 +719,12 @@ export function EnrollClient({ organization, plans }: EnrollClientProps) {
                     <span className="text-muted-foreground">Months credited</span>
                     <span>{enrollmentResult.monthsCredited}</span>
                   </div>
+                  {enrollmentResult.nextChargeDate && (
+                    <div className="flex justify-between gap-8 text-sm">
+                      <span className="text-muted-foreground">Next automatic charge</span>
+                      <span>{formatDate(enrollmentResult.nextChargeDate)}</span>
+                    </div>
+                  )}
                 </div>
 
                 <div className="flex gap-3 justify-center">

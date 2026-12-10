@@ -17,6 +17,7 @@ import {
 import { resolvePlatformFee } from "@/lib/billing/platform-fee";
 import { getReusablePaymentMethod } from "@/lib/stripe/terminal";
 import { settlePayment } from "@/lib/billing/engine";
+import { planReaderSubscriptionStart, dueDateToStripeTimestamp } from "@/lib/billing/next-due-date";
 import {
   generateAdHocInvoiceMetadata,
   getTodayInOrgTimezone,
@@ -128,7 +129,8 @@ async function claimTerminalCharge(
  * 2. Clones the card_present payment method to a reusable card
  * 3. Creates/gets a Stripe customer
  * 4. Retires any subscription the membership already has
- * 5. Attaches the card and creates a subscription with trial_end (first period already paid)
+ * 5. Attaches the card and creates a subscription whose first charge lands on the
+ *    ledger's next due date (the reader charge paid for the period before it)
  * 6. Links the membership to it
  * 7. Settles the payment, which credits the months
  */
@@ -212,7 +214,6 @@ export async function POST(req: Request) {
 
     const orgTimezone = org.timezone || "America/Los_Angeles";
     const today = getTodayInOrgTimezone(orgTimezone);
-    const todayDate = new Date(today + "T00:00:00Z");
     let monthsCredited: number;
     switch (billingFrequency) {
       case "monthly": monthsCredited = 1; break;
@@ -220,6 +221,16 @@ export async function POST(req: Request) {
       case "annual": monthsCredited = 12; break;
       default: monthsCredited = 1;
     }
+
+    // When the new subscription takes its first automatic charge. Worked out
+    // from the ledger as it stands now, with the same function settlePayment
+    // uses below, so the two agree on the date.
+    const billingStart = planReaderSubscriptionStart({
+      nextPaymentDue: membership.nextPaymentDue ?? null,
+      billingAnniversaryDay: membership.billingAnniversaryDay ?? null,
+      monthsCredited,
+      today,
+    });
 
     const duesFees = calculateFees(duesAmountCents, platformFeeDollars, org.passFeesToMember);
     const chargeId =
@@ -328,10 +339,9 @@ export async function POST(req: Request) {
       invoice_settings: { default_payment_method: paymentMethodId },
     });
 
-    // trial_end = today + months credited (first charge already paid at Terminal)
-    const trialEndDate = new Date(today + "T00:00:00Z");
-    trialEndDate.setMonth(trialEndDate.getMonth() + monthsCredited);
-    const trialEnd = Math.floor(trialEndDate.getTime() / 1000);
+    // The reader charge paid for this period, so the subscription starts on a
+    // trial that ends on the next charge date (see planReaderSubscriptionStart).
+    const trialEnd = dueDateToStripeTimestamp(billingStart.firstChargeDate);
 
     // Ensure trial_end is at least 48 hours in the future (Stripe requirement)
     const minTrialEnd = Math.floor(Date.now() / 1000) + 48 * 3600;
@@ -368,6 +378,12 @@ export async function POST(req: Request) {
         brand,
       },
       ...(includeEnrollmentFee && { enrollmentFeeStatus: "paid" as const }),
+      // First payment: the cycle starts on the day the card was tapped. Saved
+      // before the payment is credited so the ledger computes its first due
+      // date from it.
+      ...(billingStart.billingDayBeforeSettle !== null && {
+        billingAnniversaryDay: billingStart.billingDayBeforeSettle,
+      }),
     });
 
     // Step 8: Enrollment fee payment record if applicable (once per charge)
@@ -429,15 +445,18 @@ export async function POST(req: Request) {
     }
     claimedPaymentId = null;
 
-    // Billing day follows the day the card was tapped. Cosmetic if it fails:
-    // the charge is recorded and the subscription is live.
-    try {
-      await MembershipsService.update({
-        id: membershipId,
-        billingAnniversaryDay: Math.min(todayDate.getDate(), 28),
-      });
-    } catch (err) {
-      console.error("Terminal enrollment completed but billing day was not updated:", err);
+    // A member who was overdue is billed from the day the card was tapped, so
+    // later cycles follow that day. Cosmetic if it fails: the charge is
+    // recorded and the subscription is live.
+    if (billingStart.billingDayAfterSettle !== null) {
+      try {
+        await MembershipsService.update({
+          id: membershipId,
+          billingAnniversaryDay: billingStart.billingDayAfterSettle,
+        });
+      } catch (err) {
+        console.error("Terminal enrollment completed but billing day was not updated:", err);
+      }
     }
 
     return NextResponse.json({
@@ -447,6 +466,7 @@ export async function POST(req: Request) {
       paymentMethodLast4: last4,
       paymentMethodBrand: brand,
       monthsCredited,
+      nextChargeDate: billingStart.firstChargeDate,
       membershipStatus: settleResult.newStatus || "current",
       paidMonths: settleResult.newPaidMonths,
       becameEligible: settleResult.becameEligible || false,

@@ -52,6 +52,7 @@ import {
   parseDateInOrgTimezone,
 } from "./invoice-generator";
 import { loadBillingConfig } from "./config";
+import { nextDueDateAfterPayment } from "./next-due-date";
 import { sendPaymentReceiptEmail } from "@/lib/email/send-payment-receipt";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type {
@@ -61,28 +62,6 @@ import type {
   PaymentType,
   BillingConfig,
 } from "@/lib/types";
-
-// -----------------------------------------------------------------------------
-// Date Helpers
-// -----------------------------------------------------------------------------
-
-/**
- * Add N months to a date while preserving "anniversary day" semantics.
- * If the current date is the last day of its month, the result is the last day
- * of the target month. Otherwise, clamp to the last day if the day doesn't exist.
- */
-function addMonthsPreserveDay(date: Date, monthsToAdd: number, preferredDay?: number): Date {
-  const dayToUse = preferredDay || date.getDate();
-
-  const totalMonths = date.getMonth() + monthsToAdd;
-  const targetYear = date.getFullYear() + Math.floor(totalMonths / 12);
-  const targetMonth = totalMonths % 12;
-
-  const lastDayTargetMonth = new Date(targetYear, targetMonth + 1, 0).getDate();
-  const targetDay = Math.min(dayToUse, lastDayTargetMonth);
-
-  return new Date(targetYear, targetMonth, targetDay);
-}
 
 // -----------------------------------------------------------------------------
 // Types
@@ -1016,36 +995,16 @@ export async function settlePayment(
     const monthsCredited = payment.months_credited || 0;
     const newPaidMonths = (membership.paid_months || 0) + monthsCredited;
 
-    // Calculate next billing date from current next_payment_due
-    // If null (first payment), anchor to today's date so billing aligns to when the member actually pays
-    let nextBillingDateStr: string | null = membership.next_payment_due;
-    let newBillingAnniversaryDay: number | null = null;
-    if (monthsCredited > 0) {
-      let currentDueDate: Date;
-
-      if (membership.next_payment_due) {
-        // Use existing next_payment_due as base
-        currentDueDate = parseDateInOrgTimezone(membership.next_payment_due, orgTimezone);
-      } else {
-        // First payment: determine billing anchor day.
-        // If billing_anniversary_day is already set (e.g. from subscription creation),
-        // use that so the cycle is predictable regardless of when payment clears (ACH delay).
-        // Otherwise fall back to today's date.
-        const todayDate = parseDateInOrgTimezone(today, orgTimezone);
-        const billingDay = membership.billing_anniversary_day
-          || Math.min(todayDate.getDate(), 28);
-
-        currentDueDate = new Date(todayDate.getFullYear(), todayDate.getMonth(), billingDay);
-        // Persist the billing anniversary day so future cycles use this anchor
-        if (!membership.billing_anniversary_day) {
-          newBillingAnniversaryDay = billingDay;
-        }
-      }
-
-      const billingAnniversaryDay = newBillingAnniversaryDay || membership.billing_anniversary_day || currentDueDate.getDate();
-      const advancedDate = addMonthsPreserveDay(currentDueDate, monthsCredited, billingAnniversaryDay);
-      nextBillingDateStr = advancedDate.toISOString().split("T")[0];
-    }
+    // Next due date: advance from the current next_payment_due, or on a first
+    // payment anchor the cycle to this month (see nextDueDateAfterPayment).
+    const dueDate = nextDueDateAfterPayment({
+      nextPaymentDue: membership.next_payment_due,
+      billingAnniversaryDay: membership.billing_anniversary_day,
+      monthsCredited,
+      today,
+    });
+    const nextBillingDateStr: string | null = dueDate.nextPaymentDue;
+    const newBillingAnniversaryDay: number | null = dueDate.newBillingAnniversaryDay;
 
     // Determine new status - simplified: status is about payment standing, not eligibility
     let newStatus: MembershipStatus = membership.status as MembershipStatus;

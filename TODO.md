@@ -27,12 +27,19 @@ Sharif Sayed (relinked), two stale ACH rows removed.
       Stripe customer with the Visa 1554 tapped at the reader on 2026-11-05 (not Samir's saved 6362, which
       declined; no cardholder name on a tap). Do NOT use Remove Payer on him: it cancels his live subscription.
       Ask whose card 1554 is before $507.01 bills on 2027-11-04.
-- [ ] **Khushdell family, three memberships: Stripe will charge a year before the ledger says dues are owed.**
-      Mohammad Khushdell (created 2026-11-06) and Ghulam Khushdell each have a $480 cash row "2026 dues - PAID"
-      and a $480 reader payment minutes later the same day: ledger paid to 2028-11-06, Stripe charges 2027-11-06.
-      Mohammad Khushdell (created 2026-02-11): ledger 2028-02-15, Stripe 2027-11-27. Was the cash real money on
-      top of the card, or a note that 2026 was covered? That decides whether the ledger or Stripe is wrong.
-      There is also a third Mohammad Khushdell membership (monthly, pending, no subscription): same person?
+- [ ] **Khushdell family: three subscriptions will charge before the ledger says dues are owed.** Left as is
+      on purpose until Mohib answers; nothing bills before 2027-11-06. The reader rule that caused it is fixed
+      (2026-12-10), so no new ones.
+      - Mohammad Zubair Khushdell and Ghulam Hazrat Khushdell (both added 2026-11-06): a $480 cash row
+        "2026 dues - PAID" worth 12 months, then $480 at the reader five minutes later. Ledger: paid to
+        2028-11-06. Stripe: charges 2027-11-06.
+      - Mohammad Khushdell (added 2026-02-11): paid to 2027-02-15 by cash, then $480 at the reader on
+        2026-11-27. Ledger: 2028-02-15. Stripe: 2027-11-27.
+      - The question: was the reader payment the *next* year on top of the cash (then push each subscription's
+        next charge out to the ledger date, one `trial_end` update each), or was the cash row only a note that
+        2026 was covered and entered as 12 fresh months by mistake (then pull the ledger back instead)?
+      - A fourth record, Mohammad Khushdell added 2026-02-16 (monthly, pending, no email, same phone as the
+        2026-02-11 one), looks like a duplicate of him. Delete if so.
 - [ ] Mahbooba Arghandiwal (29 days) and Muhammad Khan (14 days) paid late once, so Stripe now charges that
       much after the ledger's due date every cycle. They show as overdue in the Monday digest until it charges.
 - [ ] Abdul Torabi (sponsored by Torab Torabi) is pending with no subscription and nothing collected.
@@ -43,8 +50,10 @@ Sharif Sayed (relinked), two stale ACH rows removed.
 - [ ] `settlePayment` reads `paid_months` then writes it back. Two payments for one membership settling
       within ~200ms of each other can drop a month (past-due recovery pays invoices back-to-back).
       Not seen in the data. Fix = compare-and-set on the membership update, or an RPC.
-- [ ] Terminal sets the new subscription's first charge to today + the period paid, not to the ledger's
-      `next_payment_due`. A member paying ahead or behind at the reader drifts from the ledger by that gap.
+- [x] Reader payments: the new subscription's first charge is the later of the ledger's next due date and a
+      full period from today (was always today + period). Shipped 2026-12-10, `planReaderSubscriptionStart`.
+- [ ] A subscription created on the 29th-31st bills on that day in Stripe while the ledger's billing day
+      stops at the 28th (column check), so five members show overdue for 2-3 days each cycle. Digest noise only.
 - [ ] `npm audit`: dev-only highs left (ws, vite, zod) have non-major fixes via `npm audit fix`.
       Never `--omit=dev`. Marwa Faqirzada's ledger runs one month ahead of Stripe (import-era, cosmetic).
 
