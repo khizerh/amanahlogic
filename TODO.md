@@ -19,13 +19,14 @@ Ahmad Wali Faqirzada (duplicate sub cancelled), Farhad + Marwa Faqirzada ($133.0
 Sharif Sayed (relinked), two stale ACH rows removed.
 
 ### For Mohib
-- [ ] **Ahmad Wali Faqirzada overpaid $87.14** (two months, Oct + Nov, from the duplicate subscription).
-      The ledger already shows him paid through 2027-02-23 but Stripe still bills him 2026-12-23.
-      Either refund $87.14 and pull the ledger back two months, or apply it as credit by pushing his
-      subscription's next charge to 2027-02-23 (`trial_end`). Nothing breaks if left: he just stays two months ahead.
-- [ ] **Sharif Sayed**: the member page says Samir Sayed pays for him, but his subscription is on his own
-      Stripe customer with the card tapped at the reader on 2026-11-05 (Samir's saved card had declined).
-      Confirm which card should be charged $507.01 on 2027-11-04.
+- [x] **Ahmad Wali Faqirzada overpaid $87.14** (two months, from the duplicate subscription). Applied as
+      credit 2026-12-09: his subscription's next charge moved from 2026-12-23 to 2027-02-23, matching the
+      ledger. Mohib should tell him his next two months are covered; refund instead only if he asks.
+- [ ] **Sharif Sayed**: payer stays set to Samir Sayed on purpose. Sharif has no email and an unsigned
+      agreement, so Samir is where his receipts and agreement reminders go. His subscription is on his own
+      Stripe customer with the Visa 1554 tapped at the reader on 2026-11-05 (not Samir's saved 6362, which
+      declined; no cardholder name on a tap). Do NOT use Remove Payer on him: it cancels his live subscription.
+      Ask whose card 1554 is before $507.01 bills on 2027-11-04.
 - [ ] Abdul Torabi (sponsored by Torab Torabi) is pending with no subscription and nothing collected.
 
 ### Code, not urgent
