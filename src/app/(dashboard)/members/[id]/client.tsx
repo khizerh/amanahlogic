@@ -53,6 +53,8 @@ import { RecordOnboardingPaymentDialog } from "@/components/payments/record-onbo
 import { CollectPaymentDialog } from "@/components/payments/collect-payment-dialog";
 import { ChargeCardSheet } from "@/components/payments/charge-card-sheet";
 import { ChangeFrequencySheet } from "@/components/payments/change-frequency-sheet";
+import { PaidThroughDialog } from "@/components/payments/paid-through-dialog";
+import { ChangePlanDialog } from "@/components/payments/change-plan-dialog";
 import { AssignPayerDialog } from "@/components/members/assign-payer-dialog";
 import { PastDuesDialog } from "@/components/payments/past-dues-dialog";
 import { monthsOwed, todayLocalYmd } from "@/lib/billing/arrears";
@@ -66,7 +68,7 @@ import {
   getEmailStatusVariant,
 } from "@/lib/utils/formatters";
 import { formatPhoneNumber } from "@/lib/utils";
-import { MemberWithMembership, Payment, EmailLog, CommunicationLanguage, Agreement, Child, OnboardingInviteWithMember } from "@/lib/types";
+import { MemberWithMembership, Payment, EmailLog, CommunicationLanguage, Agreement, Child, OnboardingInviteWithMember, Plan } from "@/lib/types";
 import { PhoneInput } from "@/components/ui/phone-input";
 import { PaymentWithDetails } from "@/lib/database/payments";
 import {
@@ -117,6 +119,8 @@ interface MemberDetailClientProps {
   passFeesToMember: boolean;
   /** One month of dues as the member is charged, fees included (dollars). */
   monthlyDuesCharge: number;
+  /** The organization's active plans, for the Change Plan dialog. */
+  plans: Plan[];
   payerMember: { id: string; firstName: string; middleName: string | null; lastName: string } | null;
   sponsoredMembers: Array<{
     membershipId: string;
@@ -147,6 +151,7 @@ export function MemberDetailClient({
   portalInviteUrl: initialPortalInviteUrl,
   passFeesToMember,
   monthlyDuesCharge,
+  plans,
   payerMember,
   sponsoredMembers,
   sponsoredPayments,
@@ -179,6 +184,8 @@ export function MemberDetailClient({
 
   // State for change frequency sheet
   const [changeFrequencyOpen, setChangeFrequencyOpen] = useState(false);
+  const [paidThroughOpen, setPaidThroughOpen] = useState(false);
+  const [changePlanOpen, setChangePlanOpen] = useState(false);
 
   // State for agreement dialog
   const [agreementDialogOpen, setAgreementDialogOpen] = useState(false);
@@ -2137,6 +2144,21 @@ export function MemberDetailClient({
                     <Calendar className="h-4 w-4 mr-2" />
                     Change Frequency
                   </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setPaidThroughOpen(true)}
+                  >
+                    <Calendar className="h-4 w-4 mr-2" />
+                    Set Paid Through
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setChangePlanOpen(true)}
+                  >
+                    Change Plan
+                  </Button>
                 </div>
               </CardContent>
             </Card>
@@ -2503,6 +2525,23 @@ export function MemberDetailClient({
         open={changeFrequencyOpen}
         onOpenChange={setChangeFrequencyOpen}
         onFrequencyChanged={handlePaymentRecorded}
+      />
+
+      {/* Paid Through Dialog */}
+      <PaidThroughDialog
+        member={memberData}
+        open={paidThroughOpen}
+        onOpenChange={setPaidThroughOpen}
+        onSaved={handlePaymentRecorded}
+      />
+
+      {/* Change Plan Dialog */}
+      <ChangePlanDialog
+        member={memberData}
+        plans={plans}
+        open={changePlanOpen}
+        onOpenChange={setChangePlanOpen}
+        onSaved={handlePaymentRecorded}
       />
 
       {/* Email Details Sheet */}

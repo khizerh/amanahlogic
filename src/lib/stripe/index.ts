@@ -961,6 +961,27 @@ export async function updateSubscriptionPricing(params: {
 }
 
 /**
+ * Move a live subscription's next charge to `chargeAt` (Unix seconds).
+ *
+ * Done with a trial: nothing is charged or credited now, the next invoice is
+ * issued at `chargeAt`, and the subscription renews on that day from then on.
+ * The caller makes sure the date is far enough ahead.
+ */
+export async function setSubscriptionNextChargeDate(
+  subscriptionId: string,
+  chargeAt: number
+): Promise<void> {
+  if (!stripe) {
+    throw new Error("Stripe is not configured");
+  }
+
+  await stripe.subscriptions.update(subscriptionId, {
+    trial_end: chargeAt,
+    proration_behavior: "none",
+  });
+}
+
+/**
  * Pause a Stripe subscription
  */
 export async function pauseSubscription(subscriptionId: string): Promise<void> {

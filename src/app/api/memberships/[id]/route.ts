@@ -183,40 +183,44 @@ export async function PUT(request: Request, { params }: RouteParams) {
       }
     }
 
-    const updated = await MembershipsService.update(updateInput);
-
-    // Sync Stripe subscription if plan changed and subscription exists
-    if (planId !== undefined && newPlan && hasLiveSub) {
+    // A plan change on auto-pay changes what the card is charged. Stripe first,
+    // DB second: if Stripe refuses, the plan is not changed, so the site never
+    // shows a plan the subscription is not billing for.
+    if (planId !== undefined && newPlan && hasLiveSub && planId !== membership.planId) {
+      const org = await OrganizationsService.getById(organizationId);
+      if (!org) {
+        return NextResponse.json({ error: "Organization not found" }, { status: 404 });
+      }
+      const billingFrequency = (membership.billingFrequency || "monthly") as BillingFrequency;
       try {
-        const org = await OrganizationsService.getById(organizationId);
-        if (org) {
-          const billingFrequency = (membership.billingFrequency || "monthly") as BillingFrequency;
-          const newDuesAmountCents = Math.round((newPlan.pricing[billingFrequency] || 0) * 100);
-          const platformFeeDollars = resolvePlatformFee(
+        await updateSubscriptionPricing({
+          subscriptionId: membership.stripeSubscriptionId!,
+          newDuesAmountCents: Math.round((newPlan.pricing[billingFrequency] || 0) * 100),
+          newBillingFrequency: billingFrequency,
+          passFeesToMember: org.passFeesToMember || false,
+          platformFeeDollars: resolvePlatformFee(
             {
               platformFees: org.platformFees,
               platformFeeDiscounts: org.platformFeeDiscounts,
               payerMemberId: membership.payerMemberId,
-              payerRelationship: updated.payerRelationship,
+              payerRelationship: relationshipChanging ? payerRelationship : membership.payerRelationship,
             },
             billingFrequency
-          );
-
-          await updateSubscriptionPricing({
-            subscriptionId: membership.stripeSubscriptionId!,
-            newDuesAmountCents,
-            newBillingFrequency: billingFrequency,
-            passFeesToMember: org.passFeesToMember || false,
-            platformFeeDollars,
-            planName: newPlan.name,
-            stripeConnectAccountId: org.stripeConnectId || undefined,
-          });
-          stripeUpdated = true;
-        }
+          ),
+          planName: newPlan.name,
+          stripeConnectAccountId: org.stripeConnectId || undefined,
+        });
+        stripeUpdated = true;
       } catch (error) {
         console.error("Failed to update Stripe subscription for plan change:", error);
+        return NextResponse.json(
+          { error: "Could not update the Stripe subscription price. Plan not changed." },
+          { status: 502 }
+        );
       }
     }
+
+    const updated = await MembershipsService.update(updateInput);
 
     return NextResponse.json({ success: true, membership: updated, stripeUpdated });
   } catch (error) {

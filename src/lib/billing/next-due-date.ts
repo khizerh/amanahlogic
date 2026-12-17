@@ -187,3 +187,34 @@ export function dueDateToStripeTimestamp(date: string): number {
   }
   return Math.floor(ms / 1000);
 }
+
+/**
+ * Which due date a card-setup link should honor when the card is finally saved.
+ *
+ * A link carries a copy of the member's schedule from the day it was sent. If
+ * the admin has since marked the member paid through a later date, the ledger
+ * wins: charging on the link's old schedule would bill someone who is covered.
+ *
+ * The ledger only ever defers the charge here. When it shows no future date
+ * the link's own copy is used unchanged, so a link that sat past its due date
+ * behaves exactly as it did before (past dues stay the admin's decision).
+ */
+export function resolveSetupSchedule(input: {
+  ledgerNextPaymentDue: string | null | undefined;
+  linkSaysCurrent: boolean;
+  linkNextPaymentDue: string | null | undefined;
+  /** Today in the organization's timezone. */
+  today: string;
+}): { memberIsCurrent: boolean; nextPaymentDue: string | undefined } {
+  const { ledgerNextPaymentDue, linkSaysCurrent, linkNextPaymentDue, today } = input;
+
+  if (
+    ledgerNextPaymentDue &&
+    /^\d{4}-\d{2}-\d{2}$/.test(ledgerNextPaymentDue) &&
+    ledgerNextPaymentDue > today
+  ) {
+    return { memberIsCurrent: true, nextPaymentDue: ledgerNextPaymentDue };
+  }
+
+  return { memberIsCurrent: linkSaysCurrent, nextPaymentDue: linkNextPaymentDue || undefined };
+}

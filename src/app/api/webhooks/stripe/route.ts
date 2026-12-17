@@ -17,6 +17,7 @@ import {
   enrollmentPassesFeesFromMetadata,
 } from "@/lib/stripe";
 import { monthsOwed, clampArrearsMonths } from "@/lib/billing/arrears";
+import { resolveSetupSchedule } from "@/lib/billing/next-due-date";
 import { chargeArrears } from "@/lib/billing/collect-arrears";
 import { sendPaymentReceiptEmail } from "@/lib/email/send-payment-receipt";
 import { sendPaymentFailedEmail } from "@/lib/email/send-payment-failed";
@@ -1526,16 +1527,22 @@ async function handleSetupIntentSucceeded(
     ? Math.round(currentPlan.pricing[freq] * 100)
     : parseInt(duesAmountCentsStr || "0", 10);
 
-  // Check if member is current (already paid through a future date)
-  const memberIsCurrent = metadata.member_is_current === "true";
-  const nextPaymentDueStr = metadata.next_payment_due;
-
   // Get org for fee calculation
   const { data: org } = await supabase
     .from("organizations")
     .select("timezone, platform_fees, stripe_connect_id, stripe_onboarded, pass_fees_to_member, pass_fees_on_enrollment, platform_fee_discounts")
     .eq("id", organizationId)
     .single();
+
+  // Is the member already paid through a future date? The ledger's date wins
+  // over the copy the link was sent with, so a paid-through date set after the
+  // link went out is still honored.
+  const { memberIsCurrent, nextPaymentDue: nextPaymentDueStr } = resolveSetupSchedule({
+    ledgerNextPaymentDue: currentMembership?.next_payment_due,
+    linkSaysCurrent: metadata.member_is_current === "true",
+    linkNextPaymentDue: metadata.next_payment_due,
+    today: getTodayInOrgTimezone(org?.timezone || "America/Los_Angeles"),
+  });
 
   // Payer-relationship discount. The payer is saved on the row before the link
   // goes out (payer route path B / setup-link), so the row is the source of truth;

@@ -3,6 +3,8 @@ import { stripe } from "@/lib/stripe";
 import { resolvePlatformFee } from "@/lib/billing/platform-fee";
 import { calculateFees, enrollmentPassesFeesFromMetadata } from "@/lib/stripe";
 import { quoteArrears } from "@/lib/billing/setup-link";
+import { resolveSetupSchedule } from "@/lib/billing/next-due-date";
+import { getTodayInOrgTimezone } from "@/lib/billing/invoice-generator";
 import type { PlatformFees, BillingFrequency, Membership, PlatformFeeDiscounts } from "@/lib/types";
 import { SetupClient } from "./SetupClient";
 import { Card, CardContent } from "@/components/ui/card";
@@ -72,8 +74,14 @@ export default async function PaymentSetupPage({ searchParams }: PageProps) {
   const passFeesToMember = metadata.pass_fees_to_member === "true";
 
   // Check if member is current (already paid through a future date)
-  const memberIsCurrent = metadata.member_is_current === "true";
-  const nextPaymentDue = metadata.next_payment_due || undefined;
+  // The ledger's date wins over the copy the link was sent with (same rule the
+  // webhook applies when the card is saved).
+  const { memberIsCurrent, nextPaymentDue } = resolveSetupSchedule({
+    ledgerNextPaymentDue: membership.next_payment_due as string | null,
+    linkSaysCurrent: metadata.member_is_current === "true",
+    linkNextPaymentDue: metadata.next_payment_due,
+    today: getTodayInOrgTimezone(org.timezone || "America/Los_Angeles"),
+  });
 
   // Calculate current amounts from plan pricing
   let baseDuesAmount: number;

@@ -16,6 +16,7 @@ import {
 } from "@/lib/database/agreement-templates";
 import { OnboardingInvitesService } from "@/lib/database/onboarding-invites";
 import { OrganizationsService } from "@/lib/database/organizations";
+import { PlansService } from "@/lib/database/plans";
 import { calculateFees } from "@/lib/stripe";
 import { resolvePlatformFee } from "@/lib/billing/platform-fee";
 import { getOrganizationId } from "@/lib/auth/get-organization-id";
@@ -34,13 +35,14 @@ export default async function MemberDetailPage({ params }: MemberDetailPageProps
   const organizationId = await getOrganizationId();
 
   // Fetch all data in parallel - with org scoping for security
-  const [memberData, payments, emailLogs, agreements, onboardingInvite, org] = await Promise.all([
+  const [memberData, payments, emailLogs, agreements, onboardingInvite, org, plans] = await Promise.all([
     MembersService.getByIdWithMembership(id, organizationId),
     PaymentsService.getByMember(id, organizationId),
     EmailLogsService.getByMemberId(id, organizationId),
     AgreementsService.getByMemberId(id),
     OnboardingInvitesService.getByMemberIdWithDetails(id, organizationId),
     OrganizationsService.getById(organizationId),
+    PlansService.getActive(organizationId),
   ]);
 
   // Get the most recent agreement (first in array since it's sorted by created_at desc)
@@ -155,6 +157,7 @@ export default async function MemberDetailPage({ params }: MemberDetailPageProps
       portalInviteUrl={portalInviteUrl}
       passFeesToMember={org?.passFeesToMember ?? false}
       monthlyDuesCharge={monthlyDuesCharge}
+      plans={plans}
       payerMember={payerMember}
       sponsoredMembers={sponsoredMembers}
       sponsoredPayments={sponsoredPayments}
