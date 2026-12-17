@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { createServiceRoleClient } from "@/lib/supabase/server";
 import { processOverdueFollowUp } from "@/lib/billing/overdue";
 import { sendOverdueDigest } from "@/lib/email/send-overdue-digest";
+import { processUpcomingChargeNotices } from "@/lib/billing/upcoming-charges";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
@@ -11,7 +12,8 @@ export const maxDuration = 300;
  *
  * Per active organization: send overdue reminder emails, lapse members when the
  * org has autoLapse on, and email the admin digest on Mondays (or any day a
- * member was lapsed).
+ * member was lapsed). Then send heads-up emails for yearly and twice-a-year
+ * automatic charges coming up in the next week.
  *
  * Query params (manual runs): ?dryRun=1 sends/changes nothing, ?digest=1 forces the digest.
  */
@@ -64,6 +66,21 @@ export async function GET(request: NextRequest) {
         wouldLapse: run.wouldLapse.map((m) => m.name),
         digest,
       };
+
+      // Separate try: a problem here must not hide the overdue results above.
+      try {
+        const upcoming = await processUpcomingChargeNotices(org.id, supabase, { dryRun });
+        (results[org.id] as Record<string, unknown>).upcomingCharges = {
+          sent: upcoming.sent,
+          skipped: upcoming.skipped,
+          errors: upcoming.errors,
+        };
+      } catch (err) {
+        console.error(`[Cron/billing] Upcoming-charge notices failed for ${org.id}:`, err);
+        (results[org.id] as Record<string, unknown>).upcomingCharges = {
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       console.error(`[Cron/billing] Organization ${org.id} failed:`, err);

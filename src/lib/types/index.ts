@@ -471,6 +471,7 @@ export type EmailTemplateType =
   | 'welcome'
   | 'payment_receipt'
   | 'payment_reminder'
+  | 'upcoming_charge'
   | 'payment_failed'
   | 'payment_setup'
   | 'overdue_notice'

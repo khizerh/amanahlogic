@@ -101,6 +101,7 @@ export function getEmailTemplateTypeLabel(type: EmailTemplateType | "custom"): s
     welcome: "Welcome",
     payment_receipt: "Payment Receipt",
     payment_reminder: "Payment Reminder",
+    upcoming_charge: "Upcoming Charge",
     payment_failed: "Payment Failed",
     payment_setup: "Payment Setup",
     overdue_notice: "Overdue Notice",
