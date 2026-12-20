@@ -78,11 +78,26 @@ export function PaymentDetailsSheet({
 }: PaymentDetailsSheetProps) {
   const router = useRouter();
   const [refundOpen, setRefundOpen] = useState(false);
+  const [sendingReceipt, setSendingReceipt] = useState(false);
 
   if (!payment) return null;
 
-  const handleEmailReceipt = () => {
-    toast.success(`Receipt emailed to ${payment.member?.email || "member"}`);
+  const handleEmailReceipt = async () => {
+    if (sendingReceipt) return;
+    setSendingReceipt(true);
+    try {
+      const res = await fetch(`/api/payments/${payment.id}/receipt`, { method: "POST" });
+      const body = await res.json();
+      if (!res.ok) {
+        toast.error(body.error || "The receipt could not be sent");
+      } else {
+        toast.success(`Receipt emailed to ${body.sentTo}`);
+      }
+    } catch {
+      toast.error("The receipt could not be sent. Please try again.");
+    } finally {
+      setSendingReceipt(false);
+    }
   };
 
   const handleRefund = () => setRefundOpen(true);
@@ -252,8 +267,9 @@ export function PaymentDetailsSheet({
                   variant="outline"
                   className="flex-1"
                   onClick={handleEmailReceipt}
+                  disabled={sendingReceipt}
                 >
-                  Email Receipt
+                  {sendingReceipt ? "Sending..." : "Email Receipt"}
                 </Button>
                 <Button
                   variant="outline"
