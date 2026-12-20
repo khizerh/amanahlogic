@@ -93,7 +93,8 @@ Sharif Sayed (relinked), two stale ACH rows removed.
 ## Open as of 2026-11-09 (parked — nothing in flight)
 
 ### Money (Khizer's, not Mohib's)
-- [ ] **Collect $959.02 from Muhajireen.** Three refunds were paid out of the Amanah Logic Stripe
+- [x] **$959.02 from Muhajireen: closed 2026-12-20, called even (Khizer's decision after Mohib
+settled it with the masjid). Do not raise it again.** Was:  Three refunds were paid out of the Amanah Logic Stripe
       balance without reversing the transfer to the masjid, so the masjid kept the original payment:
       Mohammad Kochi dupe charge, $260 + $247.01 (Mar 2026, ch_3T7gaC05kFZ1PDWv0ZqRmQUZ);
       ACH "Subscription creation" $427.01 (2026-04-06, py_3TIupc05kFZ1PDWv0NOGW2ZT);
