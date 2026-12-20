@@ -207,10 +207,16 @@ export class AgreementsService {
         signed_at: new Date().toISOString(),
       })
       .eq("id", input.agreementId)
+      // A signed agreement is never written over: of two submissions landing
+      // together, the second finds no row and fails.
+      .is("signed_at", null)
       .select()
       .single();
 
-    if (error) throw error;
+    if (error) {
+      if (error.code === "PGRST116") throw new Error("This agreement has already been signed.");
+      throw error;
+    }
     return transformAgreement(data);
   }
 

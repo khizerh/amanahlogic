@@ -52,8 +52,8 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Agreement not found" }, { status: 404 });
     }
 
-    // Two links can be live for one agreement (the member's and their
-    // sponsor's). Whoever signs first settles it.
+    // A reminder can leave a member's link and their sponsor's link both
+    // live for one agreement. Whoever signs first settles it.
     if (agreement.signedAt) {
       return NextResponse.json({ error: "This agreement has already been signed." }, { status: 409 });
     }
