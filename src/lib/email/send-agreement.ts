@@ -12,6 +12,11 @@ interface SendAgreementEmailParams {
   signUrl: string;
   expiresAt: string;
   language: "en" | "fa";
+  /**
+   * Set when `to` is a sponsor signing for the member they pay for: the email
+   * asks them to sign on that member's behalf. memberName is then the sponsor's.
+   */
+  onBehalfOfName?: string;
 }
 
 interface SendAgreementEmailResult {
@@ -27,7 +32,7 @@ interface SendAgreementEmailResult {
 export async function sendAgreementEmail(
   params: SendAgreementEmailParams
 ): Promise<SendAgreementEmailResult> {
-  const { to, memberName, memberId, organizationId, signUrl, expiresAt, language } = params;
+  const { to, memberName, memberId, organizationId, signUrl, expiresAt, language, onBehalfOfName } = params;
   const serviceClient = createServiceRoleClient();
 
   // Fetch org early (needed for DB template + email config)
@@ -42,6 +47,7 @@ export async function sendAgreementEmail(
     expiresAt,
     organizationName: orgName,
     language,
+    onBehalfOfName,
   });
 
   // Create email log entry (queued status)

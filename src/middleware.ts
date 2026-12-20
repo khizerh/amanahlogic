@@ -3,6 +3,11 @@ import { NextResponse, type NextRequest } from "next/server";
 
 export async function middleware(request: NextRequest) {
   const requestHeaders = new Headers(request.headers);
+  // Portal pages and server actions trust these two headers as "who is logged
+  // in". Only this file may set them (after checking the session, below): a
+  // value sent by the browser is dropped here so nobody can name themselves.
+  requestHeaders.delete("x-member-id");
+  requestHeaders.delete("x-organization-id");
 
   let supabaseResponse = NextResponse.next({
     request: {

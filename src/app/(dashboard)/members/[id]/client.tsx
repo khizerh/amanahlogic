@@ -121,7 +121,14 @@ interface MemberDetailClientProps {
   monthlyDuesCharge: number;
   /** The organization's active plans, for the Change Plan dialog. */
   plans: Plan[];
-  payerMember: { id: string; firstName: string; middleName: string | null; lastName: string } | null;
+  payerMember: {
+    id: string;
+    firstName: string;
+    middleName: string | null;
+    lastName: string;
+    hasEmail: boolean;
+    hasCard: boolean;
+  } | null;
   sponsoredMembers: Array<{
     membershipId: string;
     memberId: string;
@@ -220,6 +227,9 @@ export function MemberDetailClient({
   // State for payer management
   const [assignPayerOpen, setAssignPayerOpen] = useState(false);
   const [isRemovingPayer, setIsRemovingPayer] = useState(false);
+  const [isStartingSponsorAutoPay, setIsStartingSponsorAutoPay] = useState(false);
+  const [confirmSponsorAutoPay, setConfirmSponsorAutoPay] = useState(false);
+  const [isSendingAgreementToSponsor, setIsSendingAgreementToSponsor] = useState(false);
 
   // State for sending portal invite
   const [isSendingPortalInvite, setIsSendingPortalInvite] = useState(false);
@@ -351,6 +361,56 @@ export function MemberDetailClient({
       setIsSendingAgreement(false);
     }
   }, [membership, memberData.id, memberData.preferredLanguage, router]);
+
+  // Email the agreement to this member's sponsor, who signs on their behalf.
+  const handleSendAgreementToSponsor = useCallback(async () => {
+    if (!membership || !payerMember) return;
+
+    setIsSendingAgreementToSponsor(true);
+    try {
+      const response = await fetch("/api/agreements/send", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          membershipId: membership.id,
+          memberId: memberData.id,
+          recipient: "payer",
+        }),
+      });
+
+      const result = await response.json();
+      if (!response.ok) {
+        throw new Error(result.error || "Failed to send agreement");
+      }
+
+      if (result.signUrl) {
+        setCurrentSignUrl(result.signUrl);
+      }
+
+      if (result.emailSent) {
+        toast.success(`Agreement sent to ${payerMember.firstName} ${payerMember.lastName}`, {
+          description: `They sign on behalf of ${memberData.firstName}.`,
+        });
+      } else {
+        toast.success("Sponsor's signing link created", {
+          description: "The email did not send. Copy the link and share it with the sponsor.",
+          action: {
+            label: "Copy Link",
+            onClick: () => {
+              navigator.clipboard.writeText(result.signUrl);
+              toast.info("Sign link copied to clipboard");
+            },
+          },
+        });
+      }
+
+      router.refresh();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to send agreement");
+    } finally {
+      setIsSendingAgreementToSponsor(false);
+    }
+  }, [membership, payerMember, memberData.id, memberData.firstName, router]);
 
   // Send Stripe portal link to member
   const handleSendPortalLink = useCallback(async () => {
@@ -755,6 +815,46 @@ export function MemberDetailClient({
       setIsRemovingPayer(false);
     }
   }, [membership, router]);
+
+  // Start auto-pay on the sponsor's card for a member whose sponsor was
+  // assigned before they had one. Same API as Assign Payer, same payer.
+  const handleStartSponsorAutoPay = useCallback(async () => {
+    if (!membership || !payerMember) return;
+
+    setIsStartingSponsorAutoPay(true);
+    try {
+      const response = await fetch("/api/memberships/payer", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ membershipId: membership.id, payerMemberId: payerMember.id }),
+      });
+
+      const result = await response.json();
+      if (!response.ok) {
+        throw new Error(result.error || "Failed to start auto-pay");
+      }
+
+      if (result.subscriptionCreated) {
+        toast.success("Auto-pay started on the sponsor's card", {
+          description:
+            result.subscriptionStatus === "trialing"
+              ? "The first charge is on this member's next due date."
+              : "The first dues payment was charged now.",
+        });
+      } else {
+        toast.success("Payment link sent to the sponsor", {
+          description: "They have no card on file yet.",
+        });
+      }
+
+      setConfirmSponsorAutoPay(false);
+      router.refresh();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to start auto-pay");
+    } finally {
+      setIsStartingSponsorAutoPay(false);
+    }
+  }, [membership, payerMember, router]);
 
   // Change who this member is to their payer. The API reprices a live
   // subscription when the platform fee changes, and refuses if Stripe fails.
@@ -1323,6 +1423,25 @@ export function MemberDetailClient({
                                   memberData.email ? "Resend Link" : "Create Link"
                                 )}
                               </Button>
+                              {membership.payerMemberId && payerMember?.hasEmail && (
+                                <Button
+                                  variant="ghost"
+                                  size="sm"
+                                  onClick={handleSendAgreementToSponsor}
+                                  disabled={isSendingAgreementToSponsor}
+                                  className="h-7 text-xs"
+                                  title={`Email it to ${payerMember.firstName} ${payerMember.lastName}, who signs on this member's behalf`}
+                                >
+                                  {isSendingAgreementToSponsor ? (
+                                    <>
+                                      <RefreshCw className="h-3 w-3 mr-1 animate-spin" />
+                                      Sending...
+                                    </>
+                                  ) : (
+                                    "Send to Sponsor"
+                                  )}
+                                </Button>
+                              )}
                               {currentSignUrl && (
                                 <Button
                                   variant="ghost"
@@ -1760,10 +1879,11 @@ export function MemberDetailClient({
                     <div className="flex items-center gap-2 px-3 py-2 bg-amber-50 text-amber-800 rounded-md">
                       <AlertCircle className="h-4 w-4" />
                       <span className="text-sm">
-                        Awaiting payment setup from sponsor{" "}
+                        {payerMember.hasCard ? "Auto-pay has not started. Sponsor " : "Awaiting payment setup from sponsor "}
                         <a href={`/members/${payerMember.id}`} className="font-medium underline">
                           {payerMember.firstName} {payerMember.middleName ? `${payerMember.middleName} ` : ''}{payerMember.lastName}
                         </a>
+                        {payerMember.hasCard && " has a card on file: use Start Auto-Pay on Sponsor's Card below."}
                       </span>
                     </div>
                   </div>
@@ -2022,6 +2142,39 @@ export function MemberDetailClient({
                     </>
                   ) : membership.payerMemberId && !membership.autoPayEnabled ? (
                     <>
+                      {payerMember?.hasCard &&
+                        (confirmSponsorAutoPay ? (
+                          <div className="flex flex-wrap items-center gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2">
+                            <span className="text-sm text-amber-900">
+                              {membership.nextPaymentDue && new Date(membership.nextPaymentDue).getTime() > Date.now() + 2 * 86_400_000
+                                ? `${payerMember.firstName}'s card will be charged on ${formatDate(membership.nextPaymentDue)} and each period after.`
+                                : `${payerMember.firstName}'s card will be charged one period of dues now.`}
+                            </span>
+                            <Button size="sm" onClick={handleStartSponsorAutoPay} disabled={isStartingSponsorAutoPay}>
+                              {isStartingSponsorAutoPay ? (
+                                <>
+                                  <RefreshCw className="h-4 w-4 mr-2 animate-spin" />
+                                  Starting...
+                                </>
+                              ) : (
+                                "Confirm"
+                              )}
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => setConfirmSponsorAutoPay(false)}
+                              disabled={isStartingSponsorAutoPay}
+                            >
+                              Cancel
+                            </Button>
+                          </div>
+                        ) : (
+                          <Button variant="default" size="sm" onClick={() => setConfirmSponsorAutoPay(true)}>
+                            <CreditCard className="h-4 w-4 mr-2" />
+                            Start Auto-Pay on Sponsor&apos;s Card
+                          </Button>
+                        ))}
                       <Button
                         variant="outline"
                         size="sm"

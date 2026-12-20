@@ -49,11 +49,32 @@ export default async function MemberDetailPage({ params }: MemberDetailPageProps
   const agreement = agreements.length > 0 ? agreements[0] : null;
 
   // Fetch payer info if this member has a payer
-  let payerMember: { id: string; firstName: string; middleName: string | null; lastName: string } | null = null;
+  let payerMember: {
+    id: string;
+    firstName: string;
+    middleName: string | null;
+    lastName: string;
+    /** The payer can be emailed (agreement to sign on the member's behalf, payment links). */
+    hasEmail: boolean;
+    /** The payer has a card on file, so this member's auto-pay can start on it. */
+    hasCard: boolean;
+  } | null = null;
   if (memberData?.membership?.payerMemberId) {
     const payer = await MembersService.getById(memberData.membership.payerMemberId);
     if (payer) {
-      payerMember = { id: payer.id, firstName: payer.firstName, middleName: payer.middleName, lastName: payer.lastName };
+      const payerMembership = await MembershipsService.getByMemberId(payer.id);
+      payerMember = {
+        id: payer.id,
+        firstName: payer.firstName,
+        middleName: payer.middleName,
+        lastName: payer.lastName,
+        hasEmail: !!payer.email,
+        hasCard: !!(
+          payerMembership?.autoPayEnabled &&
+          payerMembership.paymentMethod &&
+          payerMembership.stripeCustomerId
+        ),
+      };
     }
   }
 

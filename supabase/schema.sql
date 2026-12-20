@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS public.agreement_signing_links (
   expires_at timestamp with time zone NOT NULL,
   used_at timestamp with time zone,
   created_at timestamp with time zone DEFAULT now() NOT NULL,
+  signer_member_id uuid,
   CONSTRAINT agreement_signing_links_pkey PRIMARY KEY (id),
   CONSTRAINT agreement_signing_links_token_key UNIQUE (token)
 );
@@ -61,6 +62,7 @@ CREATE TABLE IF NOT EXISTS public.agreements (
   created_at timestamp with time zone DEFAULT now(),
   reminder_count integer DEFAULT 0 NOT NULL,
   last_reminder_at timestamp with time zone,
+  signed_by_member_id uuid,
   CONSTRAINT agreements_pkey PRIMARY KEY (id)
 );
 
@@ -190,6 +192,7 @@ CREATE TABLE IF NOT EXISTS public.memberships (
   enrollment_fee_status text DEFAULT 'unpaid'::text NOT NULL,
   payer_member_id uuid,
   payer_relationship text,
+  autopay_start_claimed_at timestamp with time zone,
   CONSTRAINT memberships_billing_anniversary_day_check CHECK (((billing_anniversary_day >= 1) AND (billing_anniversary_day <= 28))),
   CONSTRAINT memberships_billing_frequency_check CHECK ((billing_frequency = ANY (ARRAY['monthly'::text, 'biannual'::text, 'annual'::text]))),
   CONSTRAINT memberships_enrollment_fee_status_check CHECK ((enrollment_fee_status = ANY (ARRAY['unpaid'::text, 'paid'::text, 'waived'::text]))),
@@ -408,6 +411,8 @@ CREATE TABLE IF NOT EXISTS public.stripe_webhook_events (
 -- ============================================================
 
 ALTER TABLE public.agreement_signing_links ADD CONSTRAINT agreement_signing_links_agreement_id_fkey FOREIGN KEY (agreement_id) REFERENCES agreements(id) ON DELETE CASCADE;
+
+ALTER TABLE public.agreement_signing_links ADD CONSTRAINT agreement_signing_links_signer_member_id_fkey FOREIGN KEY (signer_member_id) REFERENCES members(id) ON DELETE SET NULL;
 
 ALTER TABLE public.agreement_templates ADD CONSTRAINT agreement_templates_organization_id_fkey FOREIGN KEY (organization_id) REFERENCES organizations(id) ON DELETE SET NULL;
 
@@ -932,6 +937,8 @@ CREATE POLICY "Users can upload agreement templates to their org" ON storage.obj
 -- COMMENTS
 -- ============================================================
 
+COMMENT ON COLUMN public.agreement_signing_links.signer_member_id IS 'Set when the link was issued to a sponsor (payer) to sign on behalf of the member. Null = the member signs.';
+
 COMMENT ON COLUMN public.agreements.consent_checked IS 'Whether member checked the consent checkbox';
 
 COMMENT ON COLUMN public.agreements.ip_address IS 'IP address at time of signature for audit';
@@ -939,6 +946,8 @@ COMMENT ON COLUMN public.agreements.ip_address IS 'IP address at time of signatu
 COMMENT ON COLUMN public.agreements.last_reminder_at IS 'When the last sign-reminder nudge was sent (throttle window).';
 
 COMMENT ON COLUMN public.agreements.reminder_count IS 'Number of sign-reminder nudges sent for this unsigned agreement (throttle/cap).';
+
+COMMENT ON COLUMN public.agreements.signed_by_member_id IS 'Member who signed on behalf of the agreement''s member (their sponsor). Null = the member signed. No FK on purpose (would make agreements<->members embeds ambiguous).';
 
 COMMENT ON COLUMN public.agreements.template_version IS 'Version of the agreement template used';
 
@@ -957,6 +966,8 @@ COMMENT ON COLUMN public.members.children IS 'JSON array: [{id, name, dateOfBirt
 COMMENT ON COLUMN public.members.emergency_contact IS 'JSON object: {name, phone}';
 
 COMMENT ON COLUMN public.members.preferred_language IS 'en = English, fa = Farsi';
+
+COMMENT ON COLUMN public.memberships.autopay_start_claimed_at IS 'Short-lived lock taken just before a subscription is created for this membership, so two requests landing together cannot both create one. Ignored once stripe_subscription_id is set or after two minutes.';
 
 COMMENT ON COLUMN public.memberships.billing_anniversary_day IS 'Day of month (1-28) when billing occurs';
 

@@ -64,7 +64,7 @@ export async function POST(req: Request) {
         `id, membership_id, member_id, template_version, reminder_count, last_reminder_at,
          member:members!agreements_member_id_fkey ( first_name, middle_name, last_name, email, preferred_language ),
          membership:memberships!agreements_membership_id_fkey ( payer_member_id, agreement_signed_at ),
-         links:agreement_signing_links ( token, used_at )`
+         links:agreement_signing_links ( token, used_at, signer_member_id )`
       )
       .eq("organization_id", organizationId)
       .is("signed_at", null);
@@ -93,14 +93,24 @@ export async function POST(req: Request) {
       if (ms?.agreement_signed_at) continue;
 
       // Recipient email — member first, fall back to payer (family pays for them).
+      // A payer signs ON BEHALF of the member: their link says so, and so does
+      // the signed record.
       let emailTo = m?.email || null;
+      let sponsor: { id: string; name: string; language: "en" | "fa" } | null = null;
       if (!emailTo && ms?.payer_member_id) {
         const { data: payer } = await supabase
           .from("members")
-          .select("email")
+          .select("id, first_name, middle_name, last_name, email, preferred_language")
           .eq("id", ms.payer_member_id)
           .maybeSingle();
-        emailTo = (payer?.email as string) || null;
+        if (payer?.email) {
+          emailTo = payer.email as string;
+          sponsor = {
+            id: payer.id as string,
+            name: `${payer.first_name} ${payer.middle_name ? payer.middle_name + " " : ""}${payer.last_name}`.trim(),
+            language: payer.preferred_language === "fa" ? "fa" : "en",
+          };
+        }
       }
       if (!emailTo) {
         skipped++;
@@ -121,7 +131,8 @@ export async function POST(req: Request) {
         continue;
       }
 
-      const language: "en" | "fa" = m?.preferred_language === "fa" ? "fa" : "en";
+      // The agreement is shown in the language of whoever reads and signs it.
+      const language: "en" | "fa" = sponsor ? sponsor.language : m?.preferred_language === "fa" ? "fa" : "en";
 
       // Make sure the agreement renders in the member's current language.
       try {
@@ -133,14 +144,22 @@ export async function POST(req: Request) {
         // non-fatal
       }
 
-      // Reuse an unused signing link, else mint one.
-      const links = (ag.links || []) as { token: string; used_at: string | null }[];
-      let token = links.find((l) => !l.used_at)?.token || links[0]?.token || null;
+      // Reuse an unused signing link, else mint one. A sponsor needs a link
+      // issued to them; a member's own link would record the member as signer.
+      const links = (ag.links || []) as { token: string; used_at: string | null; signer_member_id: string | null }[];
+      const wantedSigner = sponsor?.id ?? null;
+      let token =
+        links.find((l) => !l.used_at && (l.signer_member_id ?? null) === wantedSigner)?.token ||
+        (sponsor ? null : links.find((l) => !l.signer_member_id)?.token) ||
+        null;
       if (!token) {
         token = randomUUID();
         if (!dryRun) {
+          if (sponsor) {
+            await AgreementSigningLinksService.invalidateByAgreementId(ag.id as string, supabase);
+          }
           await AgreementSigningLinksService.create(
-            { agreementId: ag.id as string, token, expiresAt: FAR_FUTURE },
+            { agreementId: ag.id as string, token, expiresAt: FAR_FUTURE, signerMemberId: wantedSigner },
             supabase
           );
         }
@@ -154,12 +173,13 @@ export async function POST(req: Request) {
 
       const res = await sendAgreementEmail({
         to: emailTo,
-        memberName: name,
-        memberId: ag.member_id as string,
+        memberName: sponsor ? sponsor.name : name,
+        memberId: sponsor ? sponsor.id : (ag.member_id as string),
         organizationId,
         signUrl,
         expiresAt: FAR_FUTURE,
         language,
+        onBehalfOfName: sponsor ? name : undefined,
       });
 
       if (res.success) {

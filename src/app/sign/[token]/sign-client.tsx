@@ -11,7 +11,10 @@ import { FileText, ExternalLink, ChevronDown, ChevronUp } from "lucide-react";
 
 interface SignClientProps {
   token: string;
+  /** The person signing: the member, or their sponsor when onBehalfOfName is set. */
   memberName: string;
+  /** The member the agreement is for, when their sponsor is the one signing. */
+  onBehalfOfName?: string;
   organizationId: string;
   templateVersion: string;
   language: "en" | "fa";
@@ -21,6 +24,7 @@ interface SignClientProps {
 export default function SignClient({
   token,
   memberName,
+  onBehalfOfName,
   templateVersion,
   language,
   pdfPath,
@@ -141,6 +145,13 @@ export default function SignClient({
           <p className="text-slate-400 text-sm mt-1">
             {language === "fa" ? `امضا کننده: ${memberName}` : `Signer: ${memberName}`}
           </p>
+          {onBehalfOfName && (
+            <p className="text-amber-300 text-sm mt-1">
+              {language === "fa"
+                ? `امضا از طرف ${onBehalfOfName}`
+                : `Signing on behalf of ${onBehalfOfName}, whose membership you pay for`}
+            </p>
+          )}
           <p className="text-slate-300 text-sm mt-3">
             {language === "fa"
               ? "۱) برای خواندن قرارداد ضربه بزنید  ۲) نام و امضای خود را در پایین وارد کنید  ۳) ارسال کنید"
@@ -257,7 +268,11 @@ export default function SignClient({
               className="mt-0.5"
             />
             <span className={isRtl ? "text-right" : ""}>
-              {language === "fa"
+              {onBehalfOfName
+                ? language === "fa"
+                  ? `من پرداخت عضویت ${onBehalfOfName} را انجام می‌دهم و از طرف ایشان امضا می‌کنم. قرارداد فوق را به طور کامل خوانده و درک کرده‌ام. با شرایط قرارداد عضویت موافقم و موافقت می‌کنم که امضای الکترونیکی من از نظر قانونی الزام‌آور است.`
+                  : `I pay the membership dues for ${onBehalfOfName} and am signing on their behalf. I have read and understand the agreement above. I agree to the terms of the Membership Agreement for ${onBehalfOfName} and consent to use of my electronic signature, which is legally binding.`
+                : language === "fa"
                 ? "من قرارداد فوق را به طور کامل خوانده و درک کرده‌ام. با شرایط قرارداد عضویت موافقم و موافقت می‌کنم که امضای الکترونیکی من از نظر قانونی الزام‌آور است."
                 : "I have read and understand the agreement above. I agree to the terms of the Membership Agreement and consent to use of my electronic signature, which is legally binding."}
             </span>

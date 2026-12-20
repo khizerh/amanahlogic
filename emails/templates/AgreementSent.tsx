@@ -9,6 +9,8 @@ interface AgreementSentProps {
   expiresAt: string;
   organizationName?: string;
   language?: "en" | "fa";
+  /** The member a sponsor is asked to sign for. memberName is then the sponsor. */
+  onBehalfOfName?: string;
 }
 
 const t = {
@@ -17,6 +19,9 @@ const t = {
     greeting: (name: string) => `Assalamu Alaikum ${name},`,
     body: () =>
       `To complete your membership enrollment, please review and sign your membership agreement.`,
+    subjectFor: (org: string, name: string) => `Action Required: Sign the ${org} Membership Agreement for ${name}`,
+    bodyFor: (name: string) =>
+      `You pay the membership dues for ${name}. To complete their enrollment, please review and sign the membership agreement on their behalf.`,
     cta: "Sign Agreement",
     contact: "If you have any questions, please contact us.",
     fallback: (url: string) =>
@@ -27,6 +32,9 @@ const t = {
     greeting: (name: string) => `السلام علیکم ${name} عزیز،`,
     body: () =>
       `برای تکمیل ثبت نام عضویت خود، لطفاً قرارداد عضویت خود را بررسی و امضا کنید.`,
+    subjectFor: (org: string, name: string) => `اقدام لازم: امضای قرارداد عضویت ${org} برای ${name}`,
+    bodyFor: (name: string) =>
+      `شما پرداخت عضویت ${name} را انجام می‌دهید. برای تکمیل ثبت نام ایشان، لطفاً قرارداد عضویت را از طرف ایشان بررسی و امضا کنید.`,
     cta: "امضای قرارداد",
     contact: "اگر سوالی دارید، لطفاً با ما تماس بگیرید.",
     fallback: () =>
@@ -35,19 +43,20 @@ const t = {
 };
 
 export function AgreementSentEmail(props: AgreementSentProps) {
-  const { memberName, signUrl, organizationName = "Our Organization", language = "en" } = props;
+  const { memberName, signUrl, organizationName = "Our Organization", language = "en", onBehalfOfName } = props;
   const l = t[language];
+  const subject = onBehalfOfName ? l.subjectFor(organizationName, onBehalfOfName) : l.subject(organizationName);
 
   return (
     <EmailLayout
       title={organizationName}
-      previewText={l.subject(organizationName)}
+      previewText={subject}
       greeting={l.greeting(memberName)}
       cta={{ label: l.cta, url: signUrl }}
       language={language}
       footer={{ organization_name: organizationName }}
     >
-      <Text style={styles.text}>{l.body()}</Text>
+      <Text style={styles.text}>{onBehalfOfName ? l.bodyFor(onBehalfOfName) : l.body()}</Text>
       <Text style={styles.muted}>{l.contact}</Text>
     </EmailLayout>
   );
@@ -58,7 +67,7 @@ export async function renderAgreementSent(props: AgreementSentProps) {
   const orgName = props.organizationName ?? "Our Organization";
   return renderEmail(
     <AgreementSentEmail {...props} />,
-    t[lang].subject(orgName)
+    props.onBehalfOfName ? t[lang].subjectFor(orgName, props.onBehalfOfName) : t[lang].subject(orgName)
   );
 }
 

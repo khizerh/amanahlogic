@@ -306,6 +306,8 @@ export interface Agreement {
   // Signature capture
   signatureImageUrl: string | null;
   signedName: string | null;
+  /** Sponsor who signed on this member's behalf; null when the member signed. */
+  signedByMemberId: string | null;
 
   // Audit trail
   ipAddress: string | null;

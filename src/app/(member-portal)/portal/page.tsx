@@ -19,6 +19,7 @@ import { stripe, calculateFees } from "@/lib/stripe";
 import { resolvePlatformFee } from "@/lib/billing/platform-fee";
 import type { BillingFrequency } from "@/lib/types";
 import { StripePortalButton } from "./profile/StripePortalButton";
+import { SponsorSignButton } from "./SponsorSignButton";
 import { formatPaymentMethodExpiry } from "@/lib/utils/payment-method";
 
 function formatDate(dateString: string | null, timeZone?: string): string {
@@ -460,34 +461,45 @@ export default async function MemberDashboardPage() {
           </CardHeader>
           <CardContent>
             <div className="space-y-3">
-              {sponsoredMembers.map((item) => (
-                <div
-                  key={item.membershipId}
-                  className="flex items-center justify-between p-3 rounded-lg border"
-                >
-                  <div className="min-w-0">
-                    <p className="font-medium">
-                      {item.firstName} {item.middleName ? `${item.middleName} ` : ""}
-                      {item.lastName}
-                    </p>
-                    <div className="flex flex-wrap items-center gap-2 mt-1">
-                      <span className="text-xs text-muted-foreground">{item.planName}</span>
-                      <span className="text-xs text-muted-foreground">&middot;</span>
-                      <span className="text-xs text-muted-foreground capitalize">
-                        Billed {item.billingFrequency}
-                      </span>
+              {sponsoredMembers.map((item) => {
+                const needsSignature = !item.agreementSignedAt && item.status !== "cancelled";
+                return (
+                  <div key={item.membershipId} className="p-3 rounded-lg border space-y-3">
+                    <div className="flex items-center justify-between">
+                      <div className="min-w-0">
+                        <p className="font-medium">
+                          {item.firstName} {item.middleName ? `${item.middleName} ` : ""}
+                          {item.lastName}
+                        </p>
+                        <div className="flex flex-wrap items-center gap-2 mt-1">
+                          <span className="text-xs text-muted-foreground">{item.planName}</span>
+                          <span className="text-xs text-muted-foreground">&middot;</span>
+                          <span className="text-xs text-muted-foreground capitalize">
+                            Billed {item.billingFrequency}
+                          </span>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        {item.nextPaymentDue && (
+                          <span className="text-xs text-muted-foreground hidden sm:inline">
+                            Next: {formatDate(item.nextPaymentDue, organization.timezone)}
+                          </span>
+                        )}
+                        {getStatusBadge(item.status)}
+                      </div>
                     </div>
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    {item.nextPaymentDue && (
-                      <span className="text-xs text-muted-foreground hidden sm:inline">
-                        Next: {formatDate(item.nextPaymentDue, organization.timezone)}
-                      </span>
+                    {needsSignature && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-amber-50 px-3 py-2">
+                        <p className="text-sm text-amber-800">
+                          The membership agreement for {item.firstName} has not been signed. As the payer, you
+                          can sign it on their behalf.
+                        </p>
+                        <SponsorSignButton membershipId={item.membershipId} memberFirstName={item.firstName} />
+                      </div>
                     )}
-                    {getStatusBadge(item.status)}
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
             <p className="text-xs text-muted-foreground mt-4">
               To update or remove a sponsored membership, contact {organization.name}.

@@ -240,6 +240,7 @@ export class MembershipsService {
     autoPayEnabled: boolean;
     subscriptionStatus: string | null;
     payerRelationship: string | null;
+    agreementSignedAt: string | null;
   }>> {
     const client = supabase ?? (await createClientForContext());
 
@@ -254,6 +255,7 @@ export class MembershipsService {
         auto_pay_enabled,
         subscription_status,
         payer_relationship,
+        agreement_signed_at,
         member:members!memberships_member_id_fkey(id, first_name, middle_name, last_name),
         plan:plans(name)
       `)
@@ -278,6 +280,7 @@ export class MembershipsService {
         autoPayEnabled: row.auto_pay_enabled as boolean,
         subscriptionStatus: (row.subscription_status as string) || null,
         payerRelationship: (row.payer_relationship as string) || null,
+        agreementSignedAt: (row.agreement_signed_at as string) || null,
       };
     });
   }

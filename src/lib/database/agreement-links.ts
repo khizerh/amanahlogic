@@ -10,12 +10,19 @@ export interface AgreementSigningLink {
   expiresAt: string;
   usedAt: string | null;
   createdAt: string;
+  /**
+   * The sponsor (payer) this link was issued to, when they sign on behalf of
+   * the agreement's member. Null: the member signs for themselves.
+   */
+  signerMemberId: string | null;
 }
 
 export interface CreateSigningLinkInput {
   agreementId: string;
   token: string;
   expiresAt: string;
+  /** Set to issue the link to a sponsor who signs on the member's behalf. */
+  signerMemberId?: string | null;
 }
 
 export class AgreementSigningLinksService {
@@ -34,6 +41,7 @@ export class AgreementSigningLinksService {
         agreement_id: input.agreementId,
         token: input.token,
         expires_at: input.expiresAt,
+        signer_member_id: input.signerMemberId ?? null,
       })
       .select()
       .single();
@@ -157,6 +165,7 @@ interface DbSigningLinkRow {
   expires_at: string;
   used_at: string | null;
   created_at: string;
+  signer_member_id?: string | null;
 }
 
 function transformLink(dbLink: Record<string, unknown>): AgreementSigningLink {
@@ -168,5 +177,6 @@ function transformLink(dbLink: Record<string, unknown>): AgreementSigningLink {
     expiresAt: row.expires_at,
     usedAt: row.used_at,
     createdAt: row.created_at,
+    signerMemberId: row.signer_member_id ?? null,
   };
 }

@@ -10,6 +10,8 @@ interface PaymentFailedProps {
   portalUrl: string;
   organizationName?: string;
   language?: "en" | "fa";
+  /** Set when the recipient is a sponsor and the charge was for this member's dues. */
+  payingForName?: string;
 }
 
 const t = {
@@ -19,6 +21,7 @@ const t = {
     greeting: (name: string) => `Assalamu Alaikum ${name},`,
     body: (amount: string) =>
       `We were unable to process your payment of $${amount}. Please update your payment method to keep your membership in good standing.`,
+    payingFor: (name: string) => `This payment was for ${name}'s membership, which you pay for.`,
     reasonLabel: "Reason:",
     cta: "Update Payment Method",
     contact:
@@ -30,6 +33,7 @@ const t = {
     greeting: (name: string) => `السلام علیکم ${name} عزیز،`,
     body: (amount: string) =>
       `متأسفانه پردازش پرداخت شما به مبلغ $${amount} ممکن نشد. لطفاً روش پرداخت خود را بروزرسانی کنید تا عضویت شما در وضعیت خوب باقی بماند.`,
+    payingFor: (name: string) => `این پرداخت برای عضویت ${name} بود.`,
     reasonLabel: "دلیل:",
     cta: "بروزرسانی روش پرداخت",
     contact:
@@ -45,6 +49,7 @@ export function PaymentFailedEmail(props: PaymentFailedProps) {
     portalUrl,
     organizationName = "Our Organization",
     language = "en",
+    payingForName,
   } = props;
   const l = t[language];
 
@@ -59,6 +64,7 @@ export function PaymentFailedEmail(props: PaymentFailedProps) {
       footer={{ organization_name: organizationName }}
     >
       <Text style={styles.text}>{l.body(amount)}</Text>
+      {payingForName && <Text style={styles.text}>{l.payingFor(payingForName)}</Text>}
       <Section style={styles.errorBox}>
         <Text style={styles.errorText}>
           <strong>{l.reasonLabel}</strong> {failureReason}

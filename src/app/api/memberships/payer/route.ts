@@ -10,21 +10,28 @@ import {
   stripe,
   getOrCreateStripeCustomer,
   getCustomerDefaultPaymentMethod,
-  createMembershipSubscription,
   createSetupIntent,
   calculateFees,
   cancelSubscription,
   enrollmentPassesFees,
 } from "@/lib/stripe";
+import { startSponsoredAutoPay, SponsoredAutoPayError } from "@/lib/billing/sponsored-autopay";
 import { resolvePlatformFee, isPayerRelationship, PAYER_RELATIONSHIPS, type PayerRelationship } from "@/lib/billing/platform-fee";
 import { sendPaymentSetupEmail } from "@/lib/email";
+import { sendAgreementEmail } from "@/lib/email/send-agreement";
+import { issueAgreementSigningLink } from "@/lib/signing/issue-link";
 import type { BillingFrequency } from "@/lib/types";
 
 interface AssignPayerBody {
   membershipId: string;
   payerMemberId: string;
-  /** Who the beneficiary is to the payer. Drives the platform-fee discount. */
-  relationship: PayerRelationship;
+  /**
+   * Who the beneficiary is to the payer. Drives the platform-fee discount.
+   * Optional only when re-running for the payer already on the membership
+   * (starting auto-pay for a member stuck "awaiting sponsor"): the
+   * relationship on the row is kept.
+   */
+  relationship?: PayerRelationship;
 }
 
 interface RemovePayerBody {
@@ -33,6 +40,10 @@ interface RemovePayerBody {
 
 /**
  * POST /api/memberships/payer — Assign a payer to a membership and set up auto-pay
+ *
+ * Also the way to start auto-pay for a member whose payer was assigned before
+ * they had a card: call it again with the same payer. If the payer has a card
+ * now, the subscription is created on it; if not, they are emailed a new link.
  */
 export async function POST(req: Request) {
   try {
@@ -45,17 +56,12 @@ export async function POST(req: Request) {
       );
     }
 
-    const { membershipId, payerMemberId, relationship }: AssignPayerBody = await req.json();
+    const body: AssignPayerBody = await req.json();
+    const { membershipId, payerMemberId } = body;
 
     if (!membershipId || !payerMemberId) {
       return NextResponse.json(
         { error: "membershipId and payerMemberId are required" },
-        { status: 400 }
-      );
-    }
-    if (!isPayerRelationship(relationship)) {
-      return NextResponse.json(
-        { error: `relationship must be one of: ${PAYER_RELATIONSHIPS.join(", ")}` },
         { status: 400 }
       );
     }
@@ -64,6 +70,22 @@ export async function POST(req: Request) {
     const membership = await MembershipsService.getById(membershipId);
     if (!membership || membership.organizationId !== organizationId) {
       return NextResponse.json({ error: "Membership not found" }, { status: 404 });
+    }
+
+    // Same payer as the one already on the row: this is a retry for a member
+    // still awaiting their sponsor's card, not a new assignment.
+    const isRetryForSamePayer = membership.payerMemberId === payerMemberId;
+
+    const relationship: PayerRelationship | null = isPayerRelationship(body.relationship)
+      ? body.relationship
+      : isRetryForSamePayer
+        ? membership.payerRelationship
+        : null;
+    if (!isRetryForSamePayer && !relationship) {
+      return NextResponse.json(
+        { error: `relationship must be one of: ${PAYER_RELATIONSHIPS.join(", ")}` },
+        { status: 400 }
+      );
     }
 
     // Get beneficiary member
@@ -94,8 +116,8 @@ export async function POST(req: Request) {
       );
     }
 
-    // Validation: beneficiary doesn't already have a payer
-    if (membership.payerMemberId) {
+    // Validation: beneficiary doesn't already have a different payer
+    if (membership.payerMemberId && !isRetryForSamePayer) {
       return NextResponse.json(
         { error: "Member already has a payer assigned. Remove existing payer first." },
         { status: 400 }
@@ -148,6 +170,39 @@ export async function POST(req: Request) {
     const beneficiaryName = `${beneficiary.firstName} ${beneficiary.middleName ? `${beneficiary.middleName} ` : ''}${beneficiary.lastName}`;
     const payerName = `${payer.firstName} ${payer.middleName ? `${payer.middleName} ` : ''}${payer.lastName}`;
 
+    // A sponsored member with no email cannot receive their own agreement, so
+    // on a new assignment it goes to the sponsor to sign on their behalf.
+    // Best effort: the assignment stands whether or not this email goes out
+    // (the sponsor can also sign from their portal, and the admin can resend).
+    const sendAgreementToSponsor = async (): Promise<boolean> => {
+      if (isRetryForSamePayer || membership.agreementSignedAt || beneficiary.email || !payer.email) return false;
+      try {
+        const signerLanguage = (payer.preferredLanguage || "en") as "en" | "fa";
+        const link = await issueAgreementSigningLink({
+          organizationId,
+          membershipId: membership.id,
+          memberId: beneficiary.id,
+          language: signerLanguage,
+          signerMemberId: payer.id,
+          alignTemplateToLanguage: true,
+        });
+        const result = await sendAgreementEmail({
+          to: payer.email,
+          memberName: payerName,
+          memberId: payer.id,
+          organizationId,
+          signUrl: link.signUrl,
+          expiresAt: link.expiresAt,
+          language: signerLanguage,
+          onBehalfOfName: beneficiaryName,
+        });
+        return !!result.success;
+      } catch (agreementError) {
+        console.error("[Payer] Could not send the agreement to the sponsor:", agreementError);
+        return false;
+      }
+    };
+
     // Check if payer has a card on file
     const payerHasCard = payerMembership?.autoPayEnabled && payerMembership?.paymentMethod && payerMembership?.stripeCustomerId;
 
@@ -165,81 +220,38 @@ export async function POST(req: Request) {
         );
       }
 
-      // Determine trial_end if beneficiary is current
-      let trialEnd: number | undefined;
-      if (membership.nextPaymentDue) {
-        const nextDueDate = new Date(membership.nextPaymentDue);
-        if (nextDueDate > new Date()) {
-          trialEnd = Math.floor(nextDueDate.getTime() / 1000);
-        }
-      }
-
-      // Step 1: Create Stripe subscription FIRST (atomic — no DB state until this succeeds)
-      let subscription;
+      // Stripe first, then the ledger; the helper cancels the subscription
+      // again if the ledger write fails. A member paid through a future date
+      // keeps it as their first charge, anyone else is charged one period now.
+      let started;
       try {
-        const result = await createMembershipSubscription({
-          customerId: payerMembership.stripeCustomerId,
-          paymentMethodId: payerPm.id,
-          membershipId: membership.id,
-          memberId: membership.memberId,
+        started = await startSponsoredAutoPay({
           organizationId,
-          planName: plan.name,
-          duesAmountCents,
-          billingFrequency: billingFrequency as "monthly" | "biannual" | "annual",
-          passFeesToMember: org.passFeesToMember || false,
-          platformFeeDollars: resolvePlatformFee(
-            {
-              platformFees: org.platformFees,
-              platformFeeDiscounts: org.platformFeeDiscounts,
-              payerMemberId,
-              payerRelationship: relationship,
-            },
-            billingFrequency as BillingFrequency
-          ),
-          stripeConnectAccountId: org.stripeConnectId && org.stripeOnboarded ? org.stripeConnectId : undefined,
-          stripeConnectOnboarded: org.stripeOnboarded,
-          trialEnd,
-          payerMemberId,
-          payerForMemberName: beneficiaryName,
-        });
-        subscription = result.subscription;
-      } catch (stripeError) {
-        const msg = stripeError instanceof Error ? stripeError.message : "Failed to create subscription";
-        return NextResponse.json(
-          { error: `Stripe subscription creation failed: ${msg}` },
-          { status: 400 }
-        );
-      }
-
-      // Step 2: Persist all DB fields in a single update
-      try {
-        const isTrialing = subscription.status === "trialing";
-        await MembershipsService.update({
-          id: membershipId,
+          membership,
           payerMemberId,
           payerRelationship: relationship,
-          stripeCustomerId: payerMembership.stripeCustomerId,
-          stripeSubscriptionId: subscription.id,
-          autoPayEnabled: true,
-          subscriptionStatus: isTrialing ? "trialing" : "active",
-          paymentMethod: payerMembership.paymentMethod,
+          payerCustomerId: payerMembership.stripeCustomerId,
+          paymentMethodId: payerPm.id,
+          paymentMethodDetails: payerMembership.paymentMethod,
+          org,
+          plan,
+          beneficiary,
         });
-      } catch (dbError) {
-        // Compensate: cancel the just-created subscription
-        console.error("[Payer] DB update failed after subscription created, cancelling subscription:", dbError);
-        try {
-          await stripe.subscriptions.cancel(subscription.id);
-        } catch (cancelError) {
-          console.error("[Payer] Failed to cancel orphaned subscription:", cancelError);
+      } catch (error) {
+        if (error instanceof SponsoredAutoPayError) {
+          return NextResponse.json(
+            { error: error.message },
+            { status: error.stage === "ledger" ? 500 : error.stage === "busy" ? 409 : 400 }
+          );
         }
-        return NextResponse.json(
-          { error: "Failed to save payer assignment. Subscription was rolled back." },
-          { status: 500 }
-        );
+        throw error;
       }
+      const subscription = { id: started.subscriptionId, status: started.subscriptionStatus };
+      const agreementSentToPayer = await sendAgreementToSponsor();
 
       return NextResponse.json({
         success: true,
+        agreementSentToPayer,
         subscriptionCreated: true,
         subscriptionId: subscription.id,
         subscriptionStatus: subscription.status,
@@ -331,8 +343,11 @@ export async function POST(req: Request) {
         payingForName: beneficiaryName,
       });
 
+      const agreementSentToPayer = await sendAgreementToSponsor();
+
       return NextResponse.json({
         success: true,
+        agreementSentToPayer,
         paymentLinkSent: true,
         paymentUrl: setupResult.url,
         payerEmail: payer.email,

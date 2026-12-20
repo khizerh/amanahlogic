@@ -25,6 +25,8 @@ export interface SignAgreementInput {
   ipAddress?: string;
   userAgent?: string;
   consentChecked?: boolean;
+  /** The sponsor who signed on the member's behalf. Omit when the member signed. */
+  signedByMemberId?: string | null;
 }
 
 // =============================================================================
@@ -201,6 +203,7 @@ export class AgreementsService {
         ip_address: input.ipAddress || null,
         user_agent: input.userAgent || null,
         consent_checked: input.consentChecked ?? false,
+        signed_by_member_id: input.signedByMemberId ?? null,
         signed_at: new Date().toISOString(),
       })
       .eq("id", input.agreementId)
@@ -257,6 +260,7 @@ interface DbAgreementRow {
   pdf_url: string | null;
   signature_image_url: string | null;
   signed_name: string | null;
+  signed_by_member_id?: string | null;
   ip_address: string | null;
   user_agent: string | null;
   consent_checked: boolean;
@@ -277,6 +281,7 @@ function transformAgreement(dbAgreement: Record<string, unknown>): Agreement {
     pdfUrl: row.pdf_url,
     signatureImageUrl: row.signature_image_url,
     signedName: row.signed_name,
+    signedByMemberId: row.signed_by_member_id ?? null,
     ipAddress: row.ip_address,
     userAgent: row.user_agent,
     consentChecked: row.consent_checked,

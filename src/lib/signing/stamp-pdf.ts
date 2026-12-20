@@ -12,13 +12,25 @@ const TEMPLATES = {
 
 interface StampAgreementOptions {
   agreement: Agreement;
+  /** The person signing: the member, or their sponsor when onBehalfOfName is set. */
   member: { id: string; name: string };
+  /** The member the agreement is for, when a sponsor signs on their behalf. */
+  onBehalfOfName?: string;
   signatureImageDataUrl: string;
   ipAddress?: string;
   userAgent?: string;
   consentChecked?: boolean;
   signedAt: string;
   language: "en" | "fa";
+}
+
+/**
+ * The standard PDF fonts only cover WinAnsi (Latin-1). A character outside it
+ * makes pdf-lib throw and the whole signing fail, so text that comes from a
+ * member record rather than from this file is reduced to what the font can draw.
+ */
+function winAnsiSafe(text: string): string {
+  return text.replace(/[^\x20-\x7E\u00A0-\u00FF]/g, "?");
 }
 
 /**
@@ -101,6 +113,15 @@ async function stampEnglishPdf(
     color: rgb(0, 0, 0),
   });
 
+  // A sponsor signing for the member they pay for: say so in the signature
+  // section itself, in the clear space under the printed Date line.
+  if (options.onBehalfOfName) {
+    signaturePage.drawText(
+      `Signed by ${winAnsiSafe(options.member.name)} as sponsor, on behalf of ${winAnsiSafe(options.onBehalfOfName)}`,
+      { x: 108, y: height - 392, size: 11, font, color: rgb(0, 0, 0) }
+    );
+  }
+
   // Add audit trail at bottom of page 4
   const auditY = 80;
   signaturePage.drawText("Electronic Signature Verification", {
@@ -111,7 +132,10 @@ async function stampEnglishPdf(
     color: rgb(0.3, 0.3, 0.3),
   });
 
-  signaturePage.drawText(`Signed by: ${options.member.name}`, {
+  const signedByLine = options.onBehalfOfName
+    ? `Signed by: ${winAnsiSafe(options.member.name)} (sponsor), on behalf of ${winAnsiSafe(options.onBehalfOfName)}`
+    : `Signed by: ${winAnsiSafe(options.member.name)}`;
+  signaturePage.drawText(signedByLine, {
     x: 50,
     y: auditY + 25,
     size: 8,
@@ -205,17 +229,27 @@ async function stampDariPdf(
   });
 
   // Signed name
-  signaturePage.drawText(`Name: ${options.member.name}`, {
+  signaturePage.drawText(`Name: ${winAnsiSafe(options.member.name)}`, {
     x: 50,
     y: height - 360,
     size: 12,
     font,
   });
 
+  // A sponsor signing for the member they pay for
+  if (options.onBehalfOfName) {
+    signaturePage.drawText(`Signing as sponsor, on behalf of: ${winAnsiSafe(options.onBehalfOfName)}`, {
+      x: 50,
+      y: height - 385,
+      size: 12,
+      font,
+    });
+  }
+
   // Date
   signaturePage.drawText(`Date: ${options.signedDate}`, {
     x: 50,
-    y: height - 385,
+    y: height - (options.onBehalfOfName ? 410 : 385),
     size: 12,
     font,
   });

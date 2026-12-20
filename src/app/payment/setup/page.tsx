@@ -5,8 +5,9 @@ import { calculateFees, enrollmentPassesFeesFromMetadata } from "@/lib/stripe";
 import { quoteArrears } from "@/lib/billing/setup-link";
 import { resolveSetupSchedule } from "@/lib/billing/next-due-date";
 import { getTodayInOrgTimezone } from "@/lib/billing/invoice-generator";
+import { quoteAwaitingSponsored } from "@/lib/billing/sponsored-autopay";
 import type { PlatformFees, BillingFrequency, Membership, PlatformFeeDiscounts } from "@/lib/types";
-import { SetupClient } from "./SetupClient";
+import { SetupClient, type SponsoredLine } from "./SetupClient";
 import { Card, CardContent } from "@/components/ui/card";
 import { XCircle } from "lucide-react";
 
@@ -30,7 +31,7 @@ export default async function PaymentSetupPage({ searchParams }: PageProps) {
   // Validate the SetupIntent with Stripe
   let setupIntent;
   try {
-    setupIntent = await stripe.setupIntents.retrieve(setupIntentId);
+    setupIntent = await stripe.setupIntents.retrieve(setupIntentId, { expand: ["customer"] });
   } catch {
     return <ErrorPage message="This payment link is no longer valid. Please contact your administrator for a new link." />;
   }
@@ -152,12 +153,45 @@ export default async function PaymentSetupPage({ searchParams }: PageProps) {
     }
   }
 
-  const frequencyText =
-    billingFrequency === "monthly"
-      ? "monthly"
-      : billingFrequency === "biannual"
-      ? "every 6 months"
-      : "annually";
+  const frequencyLabel = (frequency: string) =>
+    frequency === "monthly" ? "monthly" : frequency === "biannual" ? "every 6 months" : "annually";
+  const frequencyText = frequencyLabel(billingFrequency);
+
+  // Members this card holder is the assigned payer for whose auto-pay has not
+  // started yet. Saving the card starts them too (the webhook does it), so they
+  // are listed here with what each will be charged and when.
+  const cardHolderMemberId = metadata.payer_member_id || metadata.member_id;
+  const customer = typeof setupIntent.customer === "object" ? setupIntent.customer : null;
+  const customerMemberId = customer && !customer.deleted ? customer.metadata?.member_id : undefined;
+  let alsoStarting: SponsoredLine[] = [];
+  if (cardHolderMemberId && (!customerMemberId || customerMemberId === cardHolderMemberId)) {
+    try {
+      const quotes = await quoteAwaitingSponsored({
+        organizationId: org.id,
+        payerMemberId: cardHolderMemberId,
+        excludeMembershipId: metadata.membership_id,
+        org: {
+          platformFees: org.platform_fees as PlatformFees,
+          platformFeeDiscounts: (org.platform_fee_discounts as PlatformFeeDiscounts | null) ?? {},
+          passFeesToMember: !!org.pass_fees_to_member,
+        },
+        client: supabase,
+      });
+      alsoStarting = quotes.map((q) => ({
+        membershipId: q.membershipId,
+        name: q.memberName,
+        planName: q.planName,
+        frequency: frequencyLabel(q.quote.billingFrequency),
+        amount: q.quote.chargeAmountCents / 100,
+        firstChargeOn: q.quote.firstChargeOn,
+      }));
+    } catch (err) {
+      // Still take the card: refusing it here would block the member's own
+      // setup over a display lookup. Logged because in that case sponsored
+      // members can start without having been listed on this page.
+      console.error("[PaymentSetup] Could not list sponsored members awaiting this card:", err);
+    }
+  }
 
   const publishableKey = process.env.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY;
   if (!publishableKey) {
@@ -175,6 +209,8 @@ export default async function PaymentSetupPage({ searchParams }: PageProps) {
       arrears={displayArrears}
       billingFrequency={frequencyText}
       nextPaymentDue={nextPaymentDue}
+      alsoStarting={alsoStarting}
+      payingForName={metadata.payer_for_member_name || undefined}
     />
   );
 }

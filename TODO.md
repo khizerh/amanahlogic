@@ -33,6 +33,26 @@ Sharif Sayed (relinked), two stale ACH rows removed.
       year). The "$1,500" Mohib saw was that one tap recorded three times (the reader bug, rows removed
       2026-12-09). Abdul (Single, sponsored by Torab) owes two years = $480; Mohib to collect from Torab.
 
+### Sponsorship (Mohib's Dec 2026 spec)
+- [x] 2026-12-20, first part of round one:
+      - A sponsor who saves a card through ANY of their links starts auto-pay for every member still
+        waiting on them. The card page lists each member, the amount and the date before the card is saved.
+        (`src/lib/billing/sponsored-autopay.ts`; lock in `autopay-claim.ts` so two saves cannot double-charge.)
+      - Member page: "Start Auto-Pay on Sponsor's Card" when the sponsor already has a card but the member
+        never got a subscription (Abdul Torabi is in this state; pressing it charges one year, not the two owed).
+      - A sponsor can sign the agreement on the member's behalf: button on the sponsor's portal, emailed
+        automatically when a payer is assigned to a member with no email, "Send to Sponsor" on the member
+        page. The signed record (`agreements.signed_by_member_id`) and the PDF say who signed for whom.
+      - Failed-payment email for a sponsored member goes to the sponsor.
+- [ ] Rest of round one: portal "Sponsored" page with an add-a-member form → "Sponsored" kind in Pending →
+      approve creates the member and assigns the payer.
+- [ ] Round two: Enroll tab "who is paying", member takes over, sponsor stops paying, text invites.
+- [ ] A sponsored start does not collect past dues, and skips a member whose enrollment fee is unpaid
+      (that fee is only collected through the member's own link).
+- [ ] Farsi wording for the sponsor screens and emails was written by Claude, not checked by a Farsi reader.
+- [ ] English agreement PDF: the stamped signature and date sit one row above the printed "Member
+      Signature" and "Date" lines (has always been this way; fix when Mohib's revised PDFs arrive).
+
 ### Code, not urgent
 - [ ] Terminal on a sponsored member puts the subscription on the member's own customer and leaves
       `payer_member_id` set. Decide: put it on the payer's customer, or clear the payer.

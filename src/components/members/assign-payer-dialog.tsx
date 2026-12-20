@@ -134,13 +134,17 @@ export function AssignPayerDialog({
         throw new Error(result.error || "Failed to assign payer");
       }
 
+      // A member with no email of their own: the agreement went to the payer to sign for them.
+      const agreementNote = result.agreementSentToPayer
+        ? ` The membership agreement was also emailed to ${selectedMember.firstName} to sign on this member's behalf.`
+        : "";
       if (result.subscriptionCreated) {
         toast.success("Payer assigned", {
-          description: `Subscription created immediately on ${selectedMember.firstName}'s card.`,
+          description: `Subscription created immediately on ${selectedMember.firstName}'s card.${agreementNote}`,
         });
       } else if (result.paymentLinkSent) {
         toast.success("Payment link sent", {
-          description: `Payment setup link sent to ${result.payerEmail || selectedMember.email}.`,
+          description: `Payment setup link sent to ${result.payerEmail || selectedMember.email}.${agreementNote}`,
         });
       }
 

@@ -22,8 +22,10 @@ import { chargeArrears } from "@/lib/billing/collect-arrears";
 import { sendPaymentReceiptEmail } from "@/lib/email/send-payment-receipt";
 import { sendPaymentFailedEmail } from "@/lib/email/send-payment-failed";
 import { OnboardingInvitesService } from "@/lib/database/onboarding-invites";
-import type { BillingFrequency, PaymentMethod, PlatformFees, PlatformFeeDiscounts } from "@/lib/types";
+import type { BillingFrequency, PaymentMethod, PaymentMethodDetails, PlatformFees, PlatformFeeDiscounts } from "@/lib/types";
 import { resolvePlatformFee } from "@/lib/billing/platform-fee";
+import { startAwaitingSponsoredAutoPay } from "@/lib/billing/sponsored-autopay";
+import { claimAutoPayStart } from "@/lib/billing/autopay-claim";
 
 export const runtime = "nodejs";
 
@@ -273,6 +275,9 @@ export async function POST(req: Request) {
       case "setup_intent.succeeded": {
         const setupIntent = event.data.object as Stripe.SetupIntent;
         await handleSetupIntentSucceeded(setupIntent, supabase);
+        // Runs even when the line above found nothing left to do (a redelivery),
+        // so a membership that failed to start last time gets another go.
+        await startSponsoredForCardHolder(setupIntent, supabase);
         break;
       }
 
@@ -1400,21 +1405,57 @@ async function handleInvoiceFailed(
       .select("first_name, middle_name, last_name, email, preferred_language")
       .eq("id", memberId)
       .single();
+    const memberFullName = member
+      ? [member.first_name, member.middle_name, member.last_name].filter(Boolean).join(" ")
+      : "";
 
-    if (member?.email) {
-      const fullName = [member.first_name, member.middle_name, member.last_name]
-        .filter(Boolean)
-        .join(" ");
+    let recipient: { id: string; email: string; name: string; language: "en" | "fa" } | null = member?.email
+      ? {
+          id: memberId!,
+          email: member.email,
+          name: memberFullName,
+          language: (member.preferred_language as "en" | "fa") || "en",
+        }
+      : null;
+    let payingForName: string | undefined;
+
+    // A sponsored member's dues come off their payer's card, so the payer is
+    // the one who can fix it. Most sponsored members have no email at all,
+    // which used to mean nobody heard about the failure.
+    const { data: sponsorship } = await supabase
+      .from("memberships")
+      .select("payer_member_id")
+      .eq("id", membershipId)
+      .maybeSingle();
+    if (sponsorship?.payer_member_id) {
+      const { data: payer } = await supabase
+        .from("members")
+        .select("id, first_name, middle_name, last_name, email, preferred_language")
+        .eq("id", sponsorship.payer_member_id)
+        .maybeSingle();
+      if (payer?.email) {
+        recipient = {
+          id: payer.id as string,
+          email: payer.email as string,
+          name: [payer.first_name, payer.middle_name, payer.last_name].filter(Boolean).join(" "),
+          language: (payer.preferred_language as "en" | "fa") || "en",
+        };
+        payingForName = memberFullName || undefined;
+      }
+    }
+
+    if (recipient) {
       await sendPaymentFailedEmail({
-        to: member.email,
-        memberName: fullName,
-        memberId: memberId!,
+        to: recipient.email,
+        memberName: recipient.name,
+        memberId: recipient.id,
         organizationId: organizationId!,
         amount: amount.toFixed(2), // template supplies the "$"
         failureReason: failureMessage,
-        language: (member.preferred_language as "en" | "fa") || "en",
+        language: recipient.language,
+        payingForName,
       });
-      console.log(`[Webhook] Sent payment-failed email to ${member.email}`);
+      console.log(`[Webhook] Sent payment-failed email to ${recipient.email}${payingForName ? " (sponsor)" : ""}`);
     }
   } catch (emailErr) {
     console.error("[Webhook] Failed to send payment-failed email:", emailErr);
@@ -1476,6 +1517,25 @@ async function handleSetupIntentSucceeded(
       await OnboardingInvitesService.recordFullPayment(existingInvite.id, supabase);
     }
     return;
+  }
+
+  // Lock the membership while its subscription is created. The check above and
+  // the save further down are seconds apart; a sponsor saving a card through a
+  // different link at that moment starts this same membership (see
+  // startSponsoredForCardHolder) and without the lock both would charge.
+  let claimed = true;
+  try {
+    claimed = await claimAutoPayStart(membershipId, supabase);
+  } catch (claimError) {
+    // The lock guards a rare race; a card setup must never fail because of it.
+    console.error(`[Webhook] Could not take the auto-pay lock on membership ${membershipId}, continuing:`, claimError);
+  }
+  if (!claimed) {
+    // Stripe redelivers. By then the other request has saved its subscription
+    // and the check above ends this one.
+    throw new Error(
+      `Membership ${membershipId} could not be locked: another request is starting its auto-pay, or it no longer exists`
+    );
   }
 
   const paymentMethodId = typeof setupIntent.payment_method === "string"
@@ -1659,6 +1719,7 @@ async function handleSetupIntentSucceeded(
       trialEnd && nextPaymentDueStr
         ? Math.min(parseInt(nextPaymentDueStr.slice(8, 10), 10), 28)
         : subscriptionDay,
+    autopay_start_claimed_at: null,
     updated_at: new Date().toISOString(),
   };
 
@@ -1970,6 +2031,80 @@ async function handleSetupIntentSucceeded(
     } catch (err) {
       console.error("[Webhook] Failed to update onboarding invite:", err);
     }
+  }
+}
+
+/**
+ * After a card is saved through one of our setup links: start auto-pay for
+ * every membership still waiting on that card holder as its sponsor.
+ *
+ * An admin can assign a payer who has no card yet. The payer is then emailed
+ * one setup link per member they pay for, plus their own. Whichever link they
+ * use, the card is theirs, so every membership awaiting it starts on that one
+ * card entry. Before this, a payer who saved a card for their own dues left
+ * the members they sponsor at "awaiting sponsor" until an admin noticed.
+ *
+ * The card-setup page lists these members and amounts before the card is saved.
+ *
+ * Throws when a membership could not be started for a reason a retry can fix,
+ * so Stripe redelivers the event; memberships that did start are skipped then.
+ */
+async function startSponsoredForCardHolder(
+  setupIntent: Stripe.SetupIntent,
+  supabase: ReturnType<typeof createServiceRoleClient>
+) {
+  if (!stripe) return;
+
+  const metadata = setupIntent.metadata;
+  if (!metadata?.membership_id || !metadata?.organization_id) return;
+
+  // A link issued to a sponsor names them as the payer; anyone else is saving
+  // a card for their own membership.
+  const cardHolderMemberId = metadata.payer_member_id || metadata.member_id;
+  const customerId = typeof setupIntent.customer === "string" ? setupIntent.customer : setupIntent.customer?.id;
+  const paymentMethodId =
+    typeof setupIntent.payment_method === "string" ? setupIntent.payment_method : setupIntent.payment_method?.id;
+  if (!cardHolderMemberId || !customerId || !paymentMethodId) return;
+
+  let paymentMethodDetails: PaymentMethodDetails | null = null;
+  try {
+    paymentMethodDetails = describePaymentMethod(await stripe.paymentMethods.retrieve(paymentMethodId));
+  } catch (err) {
+    // Display only; the subscription is created from the payment method id.
+    console.error("[Webhook] Could not read the saved card for display:", err);
+  }
+
+  const outcome = await startAwaitingSponsoredAutoPay({
+    organizationId: metadata.organization_id,
+    payerMemberId: cardHolderMemberId,
+    customerId,
+    paymentMethodId,
+    paymentMethodDetails,
+    excludeMembershipId: metadata.membership_id,
+    client: supabase,
+  });
+
+  if (outcome.started.length > 0) {
+    console.log(
+      `[Webhook] Card saved by member ${cardHolderMemberId}: started auto-pay for ${outcome.started.length} sponsored membership(s)`
+    );
+  }
+  if (outcome.failed.length === 0) return;
+
+  const describe = (list: typeof outcome.failed) => list.map((f) => `${f.membershipId} (${f.error})`).join("; ");
+  // "precondition" will fail the same way every time; the admin starts those
+  // by hand from the member page. Anything else is worth another delivery:
+  // a membership that already started is skipped, one Stripe finished but the
+  // site did not save is linked, so a retry cannot charge twice.
+  const permanent = outcome.failed.filter((f) => f.stage === "precondition");
+  const retryable = outcome.failed.filter((f) => f.stage !== "precondition");
+  if (permanent.length > 0) {
+    console.error(`[Webhook] Sponsored auto-pay not started, needs an admin: ${describe(permanent)}`);
+  }
+  if (retryable.length > 0) {
+    throw new Error(
+      `Could not start auto-pay for ${retryable.length} sponsored membership(s): ${describe(retryable)}`
+    );
   }
 }
 

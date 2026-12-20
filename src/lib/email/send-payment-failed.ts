@@ -12,6 +12,8 @@ interface SendPaymentFailedEmailParams {
   amount: string;
   failureReason: string;
   language: "en" | "fa";
+  /** Set when the recipient is a sponsor and the failed charge was for this member's dues. */
+  payingForName?: string;
 }
 
 interface SendPaymentFailedEmailResult {
@@ -27,7 +29,7 @@ interface SendPaymentFailedEmailResult {
 export async function sendPaymentFailedEmail(
   params: SendPaymentFailedEmailParams
 ): Promise<SendPaymentFailedEmailResult> {
-  const { to, memberName, memberId, organizationId, amount, failureReason, language } = params;
+  const { to, memberName, memberId, organizationId, amount, failureReason, language, payingForName } = params;
   const serviceClient = createServiceRoleClient();
 
   const portalUrl = `${process.env.NEXT_PUBLIC_APP_URL}/portal/payments`;
@@ -45,6 +47,7 @@ export async function sendPaymentFailedEmail(
     portalUrl,
     organizationName: orgName,
     language,
+    payingForName,
   });
 
   // Create email log entry (queued status)

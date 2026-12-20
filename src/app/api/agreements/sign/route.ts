@@ -3,6 +3,7 @@ import { headers } from "next/headers";
 import { AgreementSigningLinksService } from "@/lib/database/agreement-links";
 import { AgreementsService } from "@/lib/database/agreements";
 import { MembershipsService } from "@/lib/database/memberships";
+import { MembersService } from "@/lib/database/members";
 import { PlansService } from "@/lib/database/plans";
 import { OnboardingInvitesService } from "@/lib/database/onboarding-invites";
 import { createServiceRoleClient } from "@/lib/supabase/server";
@@ -51,10 +52,35 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Agreement not found" }, { status: 404 });
     }
 
+    // Two links can be live for one agreement (the member's and their
+    // sponsor's). Whoever signs first settles it.
+    if (agreement.signedAt) {
+      return NextResponse.json({ error: "This agreement has already been signed." }, { status: 409 });
+    }
+
     // Get membership for org/membership context
     const membership = await MembershipsService.getById(agreement.membershipId, serviceClient);
     if (!membership) {
       return NextResponse.json({ error: "Membership not found" }, { status: 404 });
+    }
+
+    // A link issued to a sponsor: they sign on behalf of the member they pay
+    // for. Only while they are still that member's payer.
+    let signedByMemberId: string | null = null;
+    let onBehalfOfName: string | undefined;
+    if (link.signerMemberId && link.signerMemberId !== agreement.memberId) {
+      if (membership.payerMemberId !== link.signerMemberId) {
+        return NextResponse.json(
+          { error: "This link is no longer valid. Please contact the organization for a new one." },
+          { status: 403 }
+        );
+      }
+      const beneficiary = await MembersService.getById(agreement.memberId, serviceClient);
+      if (!beneficiary) {
+        return NextResponse.json({ error: "Member not found" }, { status: 404 });
+      }
+      signedByMemberId = link.signerMemberId;
+      onBehalfOfName = `${beneficiary.firstName} ${beneficiary.middleName ? `${beneficiary.middleName} ` : ""}${beneficiary.lastName}`;
     }
 
     // Stamp PDF with signature + audit data
@@ -66,6 +92,7 @@ export async function POST(req: Request) {
           id: agreement.memberId,
           name: payload.signedName,
         },
+        onBehalfOfName,
         signatureImageDataUrl: payload.signatureDataUrl,
         ipAddress: payload.ipAddress,
         userAgent: payload.userAgent,
@@ -118,6 +145,7 @@ export async function POST(req: Request) {
       ipAddress: payload.ipAddress,
       userAgent: payload.userAgent,
       consentChecked: payload.consentChecked,
+      signedByMemberId,
     }, serviceClient);
 
     // Update membership: set agreementSignedAt and transition status
@@ -152,7 +180,9 @@ export async function POST(req: Request) {
       // Check if onboarding invite already exists for this membership (pending or completed)
       const existingInvite = await OnboardingInvitesService.getActiveForMembership(membership.id, serviceClient);
 
-      if (!existingInvite) {
+      // Not for a member already on auto-pay (a sponsored member whose payer's
+      // card is being charged): there is no offline payment to wait for.
+      if (!existingInvite && !membership.autoPayEnabled) {
         const plan = await PlansService.getById(membership.planId, serviceClient);
         if (plan) {
           // Get dues amount based on billing frequency

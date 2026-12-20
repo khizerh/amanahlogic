@@ -11,6 +11,9 @@ import {
 } from "@/lib/stripe";
 import type { MemberDashboardData, MemberPaymentHistory } from "@/lib/database/member-portal";
 import { createAutopaySetupLink, SetupLinkError } from "@/lib/billing/setup-link";
+import { MembershipsService } from "@/lib/database/memberships";
+import { MembersService } from "@/lib/database/members";
+import { issueAgreementSigningLink } from "@/lib/signing/issue-link";
 
 /**
  * Get member context from request headers (set by middleware)
@@ -236,5 +239,69 @@ export async function getAutopaySetupUrl(): Promise<{
     }
     console.error("Error creating autopay setup link:", error);
     return { success: false, error: "Failed to start payment setup" };
+  }
+}
+
+/**
+ * A sponsor signs the membership agreement on behalf of a member they pay for.
+ *
+ * Most sponsored members have no email or login, so nobody could ever sign for
+ * them and they sat at "pending" for good. Only the member recorded as the
+ * payer on that membership may do this; the signing page and the stored
+ * agreement both say it was signed by the sponsor on the member's behalf.
+ *
+ * Returns the path of a fresh single-use signing link.
+ */
+export async function startSponsoredAgreementSigning(membershipId: string): Promise<{
+  success: boolean;
+  url?: string;
+  error?: string;
+}> {
+  try {
+    const context = await getMemberContext();
+    if (!context) {
+      return { success: false, error: "Not authenticated" };
+    }
+    if (!membershipId || typeof membershipId !== "string") {
+      return { success: false, error: "Membership not found" };
+    }
+
+    const supabase = createServiceRoleClient();
+    const membership = await MembershipsService.getById(membershipId, supabase);
+    // Same answer whether it does not exist or is not theirs.
+    if (
+      !membership ||
+      membership.organizationId !== context.organizationId ||
+      membership.payerMemberId !== context.memberId ||
+      membership.memberId === context.memberId
+    ) {
+      return { success: false, error: "Membership not found" };
+    }
+    if (membership.status === "cancelled") {
+      return { success: false, error: "This membership is cancelled." };
+    }
+    if (membership.agreementSignedAt) {
+      return { success: false, error: "This agreement has already been signed." };
+    }
+
+    const sponsor = await MembersService.getById(context.memberId, supabase);
+    if (!sponsor) {
+      return { success: false, error: "Not authenticated" };
+    }
+
+    const link = await issueAgreementSigningLink({
+      organizationId: context.organizationId,
+      membershipId: membership.id,
+      memberId: membership.memberId,
+      language: (sponsor.preferredLanguage as "en" | "fa") || "en",
+      signerMemberId: sponsor.id,
+      alignTemplateToLanguage: true,
+      client: supabase,
+    });
+
+    return { success: true, url: link.signPath };
+  } catch (error) {
+    console.error("Error starting sponsored agreement signing:", error);
+    return { success: false, error: "Could not open the agreement. Please try again." };
   }
 }
