@@ -99,8 +99,12 @@ Sharif Sayed (relinked), two stale ACH rows removed.
       ACH "Subscription creation" $427.01 (2026-04-06, py_3TIupc05kFZ1PDWv0NOGW2ZT);
       $25 partial refund on a Qur'anic study charge (Sep 2025).
       Options: Stripe transfer reversal / connected-account debit, or Mohib Zelles it.
-- [ ] **Refund path must always reverse the transfer** (`reverse_transfer: true` + refund the
-      application fee) so this can't recur. ~1 hour. The other 6 refunds were done correctly.
+- [x] 2026-12-20: Refund button on the payment panel (Payments page and member page). Always reverses the
+      transfer and returns the platform fee, records the refund on the payment, can take months back.
+      Cash / check / Zelle are recorded only. (`src/lib/billing/refund-payment.ts`, `refund-plan.ts`)
+      Not exercised with a real refund yet. 314 older Stripe payments have no Stripe id and cannot be
+      refunded from the app. Refunds made in the Stripe dashboard still do not reach the ledger on their own
+      (no `charge.refunded` webhook); pressing Refund on that payment records them without paying twice.
 - [ ] Ledger has zero `refunded` payments; none of the 10 Stripe refunds exist in the DB.
 - [ ] Stripe side fees nobody passes through: ~$60/mo (Billing usage, Connect volume/payout/active).
       Cash members (a third of dues volume) pay $0 platform fee. Economics, not a bug.

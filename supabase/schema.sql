@@ -308,6 +308,8 @@ CREATE TABLE IF NOT EXISTS public.payments (
   refunded_at timestamp with time zone,
   updated_at timestamp with time zone DEFAULT now(),
   stripe_payment_method_type text,
+  refunded_amount numeric(10,2) DEFAULT 0 NOT NULL,
+  stripe_refund_ids text[] DEFAULT '{}'::text[] NOT NULL,
   CONSTRAINT payments_method_check CHECK ((method = ANY (ARRAY['stripe'::text, 'cash'::text, 'check'::text, 'zelle'::text]))),
   CONSTRAINT payments_pkey PRIMARY KEY (id),
   CONSTRAINT payments_status_check CHECK ((status = ANY (ARRAY['pending'::text, 'processing'::text, 'completed'::text, 'failed'::text, 'refunded'::text]))),
@@ -1011,7 +1013,11 @@ COMMENT ON COLUMN public.payments.months_credited IS 'Number of membership month
 
 COMMENT ON COLUMN public.payments.net_amount IS 'Amount org receives after fees: amount - platform_fee';
 
+COMMENT ON COLUMN public.payments.refunded_amount IS 'Total given back to the member so far, in dollars of total_charged. Equal to total_charged on a full refund (status = refunded); less on a partial one (status stays completed).';
+
 COMMENT ON COLUMN public.payments.requires_review IS 'True when max reminders sent and payment still pending';
+
+COMMENT ON COLUMN public.payments.stripe_refund_ids IS 'Stripe refund ids (re_... / pyr_...) issued for this payment from the app.';
 
 COMMENT ON COLUMN public.payments.type IS 'enrollment_fee, dues, or back_dues';
 

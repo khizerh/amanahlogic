@@ -289,6 +289,8 @@ export interface Payment {
   createdAt: string;
   paidAt: string | null;
   refundedAt: string | null;
+  /** Dollars given back so far. Less than totalCharged on a partial refund. */
+  refundedAmount?: number;
 }
 
 // -----------------------------------------------------------------------------

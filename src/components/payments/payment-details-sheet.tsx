@@ -14,6 +14,9 @@ import { PaymentWithDetails } from "@/lib/database/payments";
 import { formatCurrency, formatDate } from "@/lib/utils/formatters";
 import Link from "next/link";
 import { toast } from "sonner";
+import { useState } from "react";
+import { useRouter } from "next/navigation";
+import { RefundDialog } from "./refund-dialog";
 
 interface PaymentDetailsSheetProps {
   payment: PaymentWithDetails | null;
@@ -73,15 +76,17 @@ export function PaymentDetailsSheet({
   open,
   onOpenChange,
 }: PaymentDetailsSheetProps) {
+  const router = useRouter();
+  const [refundOpen, setRefundOpen] = useState(false);
+
   if (!payment) return null;
 
   const handleEmailReceipt = () => {
     toast.success(`Receipt emailed to ${payment.member?.email || "member"}`);
   };
 
-  const handleRefund = () => {
-    toast.info("Refund functionality coming soon");
-  };
+  const handleRefund = () => setRefundOpen(true);
+  const refundedAmount = payment.refundedAmount || 0;
 
   const isManualPayment = ["cash", "check", "zelle"].includes(payment.method);
 
@@ -109,6 +114,12 @@ export function PaymentDetailsSheet({
             {payment.monthsCredited > 0 && (
               <div className="text-sm text-muted-foreground mt-1">
                 Credits {payment.monthsCredited} month{payment.monthsCredited > 1 ? "s" : ""}
+              </div>
+            )}
+            {refundedAmount > 0 && (
+              <div className="text-sm text-destructive mt-1">
+                {formatCurrency(refundedAmount)} refunded
+                {payment.refundedAt ? ` on ${formatDate(payment.refundedAt)}` : ""}
               </div>
             )}
           </div>
@@ -256,6 +267,19 @@ export function PaymentDetailsSheet({
           )}
         </div>
       </SheetContent>
+      {payment.status === "completed" && (
+        <RefundDialog
+          key={`${payment.id}:${refundedAmount}`}
+          payment={payment}
+          memberName={payment.member ? `${payment.member.firstName} ${payment.member.lastName}` : null}
+          open={refundOpen}
+          onOpenChange={setRefundOpen}
+          onDone={() => {
+            onOpenChange(false);
+            router.refresh();
+          }}
+        />
+      )}
     </Sheet>
   );
 }

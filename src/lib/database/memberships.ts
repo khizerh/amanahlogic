@@ -849,6 +849,7 @@ function transformMembershipWithDetails(
       createdAt: p.created_at,
       paidAt: p.paid_at,
       refundedAt: p.refunded_at,
+      refundedAmount: Number((p as { refunded_amount?: number | string | null }).refunded_amount) || 0,
     })),
   };
 }

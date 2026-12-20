@@ -106,6 +106,8 @@ export interface PaymentWithDetails {
   createdAt: string;
   paidAt: string | null;
   refundedAt: string | null;
+  /** Dollars given back so far. Less than totalCharged on a partial refund. */
+  refundedAmount?: number;
 
   // Nested data
   member: {
@@ -976,6 +978,7 @@ interface DbPaymentRow {
   created_at: string;
   paid_at: string | null;
   refunded_at: string | null;
+  refunded_amount?: number | string | null;
 }
 
 interface DbPaymentMemberJoinRow {
@@ -1075,6 +1078,7 @@ function transformPayment(dbPayment: DbPaymentRow): Payment {
     createdAt: dbPayment.created_at,
     paidAt: dbPayment.paid_at,
     refundedAt: dbPayment.refunded_at,
+    refundedAmount: Number(dbPayment.refunded_amount) || 0,
   };
 }
 
@@ -1132,6 +1136,7 @@ function transformPaymentsWithDetails(dbPayments: DbPaymentWithDetailsRow[]): Pa
       createdAt: dbPayment.created_at,
       paidAt: dbPayment.paid_at,
       refundedAt: dbPayment.refunded_at,
+      refundedAmount: Number(dbPayment.refunded_amount) || 0,
       member: member
         ? {
             id: member.id,
