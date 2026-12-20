@@ -1,6 +1,9 @@
 import { NextResponse } from "next/server";
 import { getOrganizationId } from "@/lib/auth/get-organization-id";
 import { ReturningApplicationsService } from "@/lib/database/returning-applications";
+import { OrganizationsService } from "@/lib/database/organizations";
+import { getTodayInOrgTimezone } from "@/lib/billing/invoice-generator";
+import { planPaidThrough } from "@/lib/billing/paid-through";
 
 interface RouteParams {
   params: Promise<{ id: string }>;
@@ -44,18 +47,52 @@ export async function PUT(request: Request, { params }: RouteParams) {
     }
 
     const body = await request.json();
-    const { enrollmentFeeStatus, paidMonths, adminNotes } = body as {
+    const { enrollmentFeeStatus, paidMonths, adminNotes, paidThrough } = body as {
       enrollmentFeeStatus?: string;
       paidMonths?: number;
       adminNotes?: string;
+      /** Sponsor requests only: "YYYY-MM-DD", or null / "" to clear. */
+      paidThrough?: string | null;
     };
 
     // Must provide at least one field
-    if (enrollmentFeeStatus === undefined && paidMonths === undefined && adminNotes === undefined) {
+    if (
+      enrollmentFeeStatus === undefined &&
+      paidMonths === undefined &&
+      adminNotes === undefined &&
+      paidThrough === undefined
+    ) {
       return NextResponse.json(
-        { error: "At least one field (enrollmentFeeStatus, paidMonths, or adminNotes) is required" },
+        { error: "At least one field (enrollmentFeeStatus, paidMonths, adminNotes, or paidThrough) is required" },
         { status: 400 }
       );
+    }
+
+    // Validate paidThrough: the same rule the member page's Set Paid Through uses.
+    let paidThroughToSave: string | null | undefined;
+    if (paidThrough !== undefined) {
+      if (app.kind !== "sponsored") {
+        return NextResponse.json(
+          { error: "paidThrough can only be set on a sponsor request" },
+          { status: 400 }
+        );
+      }
+      if (paidThrough === null || paidThrough === "") {
+        paidThroughToSave = null;
+      } else if (typeof paidThrough !== "string") {
+        return NextResponse.json({ error: "Enter a valid date." }, { status: 400 });
+      } else {
+        const org = await OrganizationsService.getById(organizationId);
+        const checked = planPaidThrough({
+          paidThrough,
+          today: getTodayInOrgTimezone(org?.timezone || "America/Los_Angeles"),
+          hasLiveSubscription: false,
+        });
+        if (!checked.ok) {
+          return NextResponse.json({ error: checked.error }, { status: 400 });
+        }
+        paidThroughToSave = paidThrough;
+      }
     }
 
     // Validate enrollmentFeeStatus
@@ -88,6 +125,9 @@ export async function PUT(request: Request, { params }: RouteParams) {
     }
     if (adminNotes !== undefined) {
       updateInput.adminNotes = adminNotes;
+    }
+    if (paidThroughToSave !== undefined) {
+      updateInput.paidThrough = paidThroughToSave;
     }
 
     const updated = await ReturningApplicationsService.update(updateInput);

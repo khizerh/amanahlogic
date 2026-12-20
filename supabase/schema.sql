@@ -161,6 +161,7 @@ CREATE TABLE IF NOT EXISTS public.members (
   sms_opted_in_at timestamp with time zone,
   sms_opted_out_at timestamp with time zone,
   sms_opt_out_reason text,
+  date_of_birth date,
   CONSTRAINT members_organization_id_email_key UNIQUE (organization_id, email),
   CONSTRAINT members_pkey PRIMARY KEY (id),
   CONSTRAINT members_preferred_language_check CHECK ((preferred_language = ANY (ARRAY['en'::text, 'fa'::text])))
@@ -334,7 +335,7 @@ CREATE TABLE IF NOT EXISTS public.returning_applications (
   first_name text NOT NULL,
   middle_name text,
   last_name text NOT NULL,
-  email text NOT NULL,
+  email text,
   phone text NOT NULL,
   address jsonb DEFAULT '{}'::jsonb NOT NULL,
   spouse_name text,
@@ -354,9 +355,16 @@ CREATE TABLE IF NOT EXISTS public.returning_applications (
   updated_at timestamp with time zone DEFAULT now() NOT NULL,
   kind text DEFAULT 'returning'::text NOT NULL,
   sms_opted_in_at timestamp with time zone,
+  sponsor_member_id uuid,
+  payer_relationship text,
+  date_of_birth date,
+  sponsor_note text,
+  paid_through date,
   CONSTRAINT returning_applications_billing_frequency_check CHECK ((billing_frequency = ANY (ARRAY['monthly'::text, 'biannual'::text, 'annual'::text]))),
+  CONSTRAINT returning_applications_email_required_check CHECK (((kind = 'sponsored'::text) OR (email IS NOT NULL))),
   CONSTRAINT returning_applications_enrollment_fee_status_check CHECK ((enrollment_fee_status = ANY (ARRAY['unpaid'::text, 'paid'::text, 'waived'::text]))),
-  CONSTRAINT returning_applications_kind_check CHECK ((kind = ANY (ARRAY['new'::text, 'returning'::text]))),
+  CONSTRAINT returning_applications_kind_check CHECK ((kind = ANY (ARRAY['new'::text, 'returning'::text, 'sponsored'::text]))),
+  CONSTRAINT returning_applications_payer_relationship_check CHECK (((payer_relationship IS NULL) OR (payer_relationship = ANY (ARRAY['child'::text, 'parent'::text, 'spouse'::text, 'sibling'::text, 'other'::text])))),
   CONSTRAINT returning_applications_pkey PRIMARY KEY (id),
   CONSTRAINT returning_applications_preferred_language_check CHECK ((preferred_language = ANY (ARRAY['en'::text, 'fa'::text]))),
   CONSTRAINT returning_applications_status_check CHECK ((status = ANY (ARRAY['pending'::text, 'approved'::text, 'rejected'::text])))
@@ -471,6 +479,8 @@ ALTER TABLE public.returning_applications ADD CONSTRAINT returning_applications_
 ALTER TABLE public.returning_applications ADD CONSTRAINT returning_applications_plan_id_fkey FOREIGN KEY (plan_id) REFERENCES plans(id);
 
 ALTER TABLE public.returning_applications ADD CONSTRAINT returning_applications_reviewed_by_fkey FOREIGN KEY (reviewed_by) REFERENCES auth.users(id);
+
+ALTER TABLE public.returning_applications ADD CONSTRAINT returning_applications_sponsor_member_id_fkey FOREIGN KEY (sponsor_member_id) REFERENCES members(id) ON DELETE SET NULL;
 
 ALTER TABLE public.sms_messages ADD CONSTRAINT sms_messages_member_id_fkey FOREIGN KEY (member_id) REFERENCES members(id) ON DELETE SET NULL;
 
@@ -610,11 +620,13 @@ CREATE INDEX IF NOT EXISTS idx_returning_applications_membership_id ON public.re
 
 CREATE INDEX IF NOT EXISTS idx_returning_applications_org_status ON public.returning_applications USING btree (organization_id, status);
 
-CREATE UNIQUE INDEX idx_returning_applications_pending_email ON public.returning_applications USING btree (organization_id, lower(email)) WHERE (status = 'pending'::text);
+CREATE UNIQUE INDEX idx_returning_applications_pending_email ON public.returning_applications USING btree (organization_id, lower(email)) WHERE ((status = 'pending'::text) AND (kind <> 'sponsored'::text));
 
 CREATE INDEX IF NOT EXISTS idx_returning_applications_plan_id ON public.returning_applications USING btree (plan_id);
 
 CREATE INDEX IF NOT EXISTS idx_returning_applications_reviewed_by ON public.returning_applications USING btree (reviewed_by);
+
+CREATE INDEX IF NOT EXISTS idx_returning_applications_sponsor ON public.returning_applications USING btree (sponsor_member_id);
 
 CREATE INDEX IF NOT EXISTS idx_sms_messages_member_id ON public.sms_messages USING btree (member_id);
 
@@ -1009,7 +1021,15 @@ COMMENT ON COLUMN public.plans.type IS 'Plan category: single, married, or widow
 
 COMMENT ON COLUMN public.returning_applications.kind IS 'Application type: ''new'' for first-time members, ''returning'' for members rejoining with prior paid months.';
 
+COMMENT ON COLUMN public.returning_applications.paid_through IS 'kind = sponsored: dues paid through this date per the masjid''s records, set by the admin at review. The membership starts with next_payment_due the day after.';
+
+COMMENT ON COLUMN public.returning_applications.payer_relationship IS 'kind = sponsored: who this person is to the sponsor (child, parent, ...). Copied to memberships.payer_relationship on approval.';
+
 COMMENT ON COLUMN public.returning_applications.sms_opted_in_at IS 'Timestamp the applicant checked the optional SMS consent box on the join form. Null = did not opt in. Copied to members.sms_opted_in_at on approval.';
+
+COMMENT ON COLUMN public.returning_applications.sponsor_member_id IS 'kind = sponsored: the member who submitted the request from their portal and will pay for this person.';
+
+COMMENT ON COLUMN public.returning_applications.sponsor_note IS 'kind = sponsored: free-text note the sponsor left for the masjid.';
 
 COMMENT ON COLUMN public.stripe_webhook_events.event_id IS 'Stripe event ID (evt_xxx) - unique constraint prevents double processing';
 

@@ -9,6 +9,7 @@ import { OrganizationsService } from "@/lib/database/organizations";
 import { getTodayInOrgTimezone } from "@/lib/billing/invoice-generator";
 import { orchestrateOnboarding } from "@/lib/onboarding/orchestrate-onboarding";
 import { DEFAULT_BILLING_CONFIG } from "@/lib/types";
+import { approveSponsoredRequest, SponsoredApprovalError } from "@/lib/sponsorship/approve-request";
 
 interface RouteParams {
   params: Promise<{ id: string }>;
@@ -54,6 +55,24 @@ export async function POST(_request: Request, { params }: RouteParams) {
         { error: "Application has already been processed" },
         { status: 409 }
       );
+    }
+
+    // A request a member made to sponsor someone: the new member is billed to
+    // the sponsor, never sent their own payment link, so it has its own path.
+    if (app.kind === "sponsored") {
+      try {
+        const sponsored = await approveSponsoredRequest({ organizationId, applicationId: id, reviewedBy });
+        return NextResponse.json({ success: true, sponsored });
+      } catch (err) {
+        if (err instanceof SponsoredApprovalError) {
+          return NextResponse.json({ error: err.message }, { status: err.status });
+        }
+        throw err;
+      }
+    }
+
+    if (!app.email) {
+      return NextResponse.json({ error: "This application has no email address" }, { status: 400 });
     }
 
     // Guard against email already existing in members table (manual add race)

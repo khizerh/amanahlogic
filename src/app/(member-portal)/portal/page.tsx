@@ -501,7 +501,13 @@ export default async function MemberDashboardPage() {
                 );
               })}
             </div>
-            <p className="text-xs text-muted-foreground mt-4">
+            <Link
+              href="/portal/sponsored"
+              className="inline-block mt-4 text-sm font-medium text-brand-teal hover:underline"
+            >
+              View all on the Sponsored tab, or sponsor another member &rarr;
+            </Link>
+            <p className="text-xs text-muted-foreground mt-2">
               To update or remove a sponsored membership, contact {organization.name}.
             </p>
           </CardContent>

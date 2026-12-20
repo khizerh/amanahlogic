@@ -160,8 +160,8 @@ export class MembershipsService {
   /**
    * Get membership by member ID
    */
-  static async getByMemberId(memberId: string): Promise<Membership | null> {
-    const supabase = await createClientForContext();
+  static async getByMemberId(memberId: string, client?: SupabaseClient): Promise<Membership | null> {
+    const supabase = client ?? (await createClientForContext());
 
     const { data, error } = await supabase
       .from("memberships")

@@ -40,6 +40,8 @@ export interface CreateMemberInput {
   preferredLanguage?: "en" | "fa";
   /** Timestamp the member consented to SMS (optional). Null = no consent. */
   smsOptedInAt?: string | null;
+  /** "YYYY-MM-DD" */
+  dateOfBirth?: string | null;
 }
 
 export interface UpdateMemberInput extends Partial<CreateMemberInput> {
@@ -252,6 +254,7 @@ export class MembersService {
         emergency_contact: input.emergencyContact,
         preferred_language: input.preferredLanguage || "en",
         sms_opted_in_at: input.smsOptedInAt || null,
+        ...(input.dateOfBirth ? { date_of_birth: input.dateOfBirth } : {}),
       })
       .select()
       .single();
@@ -384,6 +387,7 @@ interface DbMemberRow {
   email: string | null;
   phone: string | null;
   address: { street: string; city: string; state: string; zip: string };
+  date_of_birth?: string | null;
   spouse_name: string | null;
   children: { id: string; name: string; dateOfBirth: string }[] | null;
   emergency_contact: { name: string; phone: string };
@@ -462,6 +466,7 @@ function transformMember(dbMember: DbMemberRow): Member {
     userId: dbMember.user_id || null,
     smsOptedInAt: dbMember.sms_opted_in_at ?? null,
     smsOptedOutAt: dbMember.sms_opted_out_at ?? null,
+    dateOfBirth: dbMember.date_of_birth ?? null,
     createdAt: dbMember.created_at,
     updatedAt: dbMember.updated_at,
   };

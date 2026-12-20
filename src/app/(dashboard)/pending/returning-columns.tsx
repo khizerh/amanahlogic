@@ -2,7 +2,7 @@
 
 import { ColumnDef } from "@tanstack/react-table";
 import { Badge } from "@/components/ui/badge";
-import type { ReturningApplicationWithPlan } from "@/lib/types";
+import type { ApplicationKind, ReturningApplicationWithPlan } from "@/lib/types";
 import { formatPhoneNumber } from "@/lib/utils";
 
 const getPlanTypeBadge = (type: string, name: string) => {
@@ -25,7 +25,8 @@ const getStatusBadge = (status: string) => {
   return <Badge variant={variant}>{label}</Badge>;
 };
 
-const getKindBadge = (kind: "new" | "returning") => {
+const getKindBadge = (kind: ApplicationKind) => {
+  if (kind === "sponsored") return <Badge variant="warning">Sponsored</Badge>;
   return kind === "new" ? (
     <Badge variant="info">New</Badge>
   ) : (
@@ -64,7 +65,7 @@ export const returningColumns: ColumnDef<ReturningApplicationWithPlan>[] = [
   {
     accessorKey: "email",
     header: "Email",
-    cell: ({ row }) => <span>{row.original.email}</span>,
+    cell: ({ row }) => <span>{row.original.email || "-"}</span>,
   },
   {
     accessorKey: "phone",

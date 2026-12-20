@@ -28,6 +28,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { toast } from "sonner";
 import { formatPhoneNumber } from "@/lib/utils";
 import { returningColumns } from "./returning-columns";
+import { SponsoredReview } from "./sponsored-review";
 import type { ReturningApplicationWithPlan } from "@/lib/types";
 
 interface ReturningApplicationsTableProps {
@@ -157,6 +158,7 @@ export function ReturningApplicationsTable({ applications }: ReturningApplicatio
               { label: "All", value: "all" },
               { label: "New", value: "new" },
               { label: "Returning", value: "returning" },
+              { label: "Sponsored", value: "sponsored" },
             ],
           },
           {
@@ -194,6 +196,18 @@ export function ReturningApplicationsTable({ applications }: ReturningApplicatio
                 </SheetDescription>
               </SheetHeader>
 
+              {selectedApp.kind === "sponsored" ? (
+                <SponsoredReview
+                  key={selectedApp.id}
+                  app={selectedApp}
+                  busy={isDeleting}
+                  onDelete={() => setDeleteDialogOpen(true)}
+                  onDone={() => {
+                    setSheetOpen(false);
+                    router.refresh();
+                  }}
+                />
+              ) : (
               <div className="mt-6 space-y-6">
                 {/* Contact Info */}
                 <div className="space-y-3">
@@ -357,6 +371,7 @@ export function ReturningApplicationsTable({ applications }: ReturningApplicatio
                   </>
                 )}
               </div>
+              )}
             </>
           )}
         </SheetContent>
@@ -372,7 +387,10 @@ export function ReturningApplicationsTable({ applications }: ReturningApplicatio
               <strong>
                 {selectedApp?.firstName} {selectedApp?.lastName}
               </strong>
-              ? They can re-submit through the join form.
+              ?{" "}
+              {selectedApp?.kind === "sponsored"
+                ? "The sponsor can send a new request from their portal."
+                : "They can re-submit through the join form."}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

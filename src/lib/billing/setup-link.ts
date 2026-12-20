@@ -173,7 +173,7 @@ export async function createAutopaySetupLink(
   // the payer's own membership record, so their card is found again later.
   const customerMember = payerMember || member;
   const customerMembershipId = payerMember
-    ? (await MembershipsService.getByMemberId(payerMember.id))?.id || membership.id
+    ? (await MembershipsService.getByMemberId(payerMember.id, client))?.id || membership.id
     : membership.id;
   const customerId = await getOrCreateStripeCustomer({
     memberId: customerMember.id,

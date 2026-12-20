@@ -72,6 +72,7 @@ export function MemberNavigation() {
   const navItems = [
     { href: "/portal", label: "Dashboard", exact: true },
     { href: "/portal/payments", label: "Payments" },
+    { href: "/portal/sponsored", label: "Sponsored" },
     { href: "/portal/agreement", label: "Agreement" },
     { href: "/portal/profile", label: "Profile" },
   ];

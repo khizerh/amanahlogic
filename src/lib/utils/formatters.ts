@@ -102,6 +102,7 @@ export function getEmailTemplateTypeLabel(type: EmailTemplateType | "custom"): s
     payment_receipt: "Payment Receipt",
     payment_reminder: "Payment Reminder",
     upcoming_charge: "Upcoming Charge",
+    sponsorship_approved: "Sponsorship Approved",
     payment_failed: "Payment Failed",
     payment_setup: "Payment Setup",
     overdue_notice: "Overdue Notice",

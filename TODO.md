@@ -44,11 +44,33 @@ Sharif Sayed (relinked), two stale ACH rows removed.
         automatically when a payer is assigned to a member with no email, "Send to Sponsor" on the member
         page. The signed record (`agreements.signed_by_member_id`) and the PDF say who signed for whom.
       - Failed-payment email for a sponsored member goes to the sponsor.
-- [ ] Rest of round one: portal "Sponsored" page with an add-a-member form → "Sponsored" kind in Pending →
-      approve creates the member and assigns the payer.
-- [ ] Round two: Enroll tab "who is paying", member takes over, sponsor stops paying, text invites.
-- [ ] A sponsored start does not collect past dues, and skips a member whose enrollment fee is unpaid
-      (that fee is only collected through the member's own link).
+- [x] 2026-12-20, rest of round one:
+      - Portal "Sponsored" tab: everyone the member pays for (paid through, next charge and amount),
+        requests waiting on the masjid, "Review and pay" for a member whose payment is not set up, and the
+        sign-on-their-behalf button. "Sponsor a member" form sends a request; nothing is charged and no member
+        is created until an admin approves. (`src/lib/sponsorship/portal.ts`, `request-rules.ts`)
+      - Pending: "Sponsored" type. The review sheet has dues paid through, months already paid and waive
+        enrollment fee, and an "On approval" box computed by the same function the approval runs
+        (`src/lib/sponsorship/approval-plan.ts`), so what the admin reads is what happens.
+      - Approve (`src/lib/sponsorship/approve-request.ts`) creates the member with the sponsor as payer, then:
+        sponsor has a card and only regular dues are owed → subscription on that card (first charge the day
+        after paid-through, or right away); enrollment fee or past dues owed, or no card → the sponsor is
+        emailed a payment link with the total and nothing is charged until they use it.
+      - Login rule (Mohib's point 3): an email of their own that no member has → portal invite and they sign
+        their own agreement. No email, or one already on a member → no login, the sponsor signs for them.
+      - Stored on `returning_applications` (kind `sponsored`, sponsor_member_id, payer_relationship,
+        date_of_birth, sponsor_note, paid_through); `members.date_of_birth` is new and only filled for these.
+- [ ] Round two: "Request more information" on a sponsor request, Enroll tab "who is paying", member takes
+      over, sponsor stops paying, text invites, Manage / Invite-to-own-login buttons on the Sponsored tab.
+- [ ] A sponsor request for someone behind on dues: approval emails a link that collects the back months at
+      the monthly rate and starts a new period from the day it is paid (the existing past-dues rule), so that
+      member is no longer on Jan 1. Fix the date afterwards with Set Paid Through, or approve with a
+      paid-through date of Dec 31 to waive the gap.
+- [ ] The admin button "Start Auto-Pay on Sponsor's Card" still does not collect past dues and skips a member
+      whose enrollment fee is unpaid (those go through a payment link; the sponsor now has "Review and pay"
+      on their Sponsored tab for it).
+- [ ] No email goes to the sponsor when a request is deleted; their Sponsored tab shows "Not approved" for 30
+      days. No email goes to the admin when a request arrives; it shows in Pending.
 - [ ] Farsi wording for the sponsor screens and emails was written by Claude, not checked by a Farsi reader.
 - [ ] English agreement PDF: the stamped signature and date sit one row above the printed "Member
       Signature" and "Date" lines (has always been this way; fix when Mohib's revised PDFs arrive).

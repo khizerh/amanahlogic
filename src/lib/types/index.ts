@@ -118,6 +118,9 @@ export interface Member {
   // Communication preferences
   preferredLanguage: CommunicationLanguage;
 
+  /** "YYYY-MM-DD". Only collected for members added by a sponsor so far. */
+  dateOfBirth?: string | null;
+
   // SMS consent (signup checkbox, admin-recorded consent, or START reply). Null = never consented.
   smsOptedInAt: string | null;
   // SMS opt-out (set when member replies STOP; cleared on START)
@@ -350,7 +353,12 @@ export interface MemberWithMembership extends Member {
 // -----------------------------------------------------------------------------
 
 export type ReturningApplicationStatus = 'pending' | 'approved' | 'rejected';
-export type ApplicationKind = 'new' | 'returning';
+/**
+ * new / returning: submitted by the applicant on the public join form.
+ * sponsored: submitted by an existing member from their portal, for someone
+ * they will pay for.
+ */
+export type ApplicationKind = 'new' | 'returning' | 'sponsored';
 
 export interface ReturningApplication {
   id: string;
@@ -360,7 +368,8 @@ export interface ReturningApplication {
   firstName: string;
   middleName: string | null;
   lastName: string;
-  email: string;
+  /** Always set for new / returning. Optional for sponsored (many have none). */
+  email: string | null;
   phone: string;
   address: Address;
   spouseName: string | null;
@@ -379,6 +388,18 @@ export interface ReturningApplication {
   membershipId: string | null;
   createdAt: string;
   updatedAt: string;
+
+  // Sponsored requests only (null otherwise)
+  /** The member who asked to sponsor this person and will pay for them. */
+  sponsorMemberId: string | null;
+  /** Who this person is to the sponsor. */
+  payerRelationship: 'child' | 'parent' | 'spouse' | 'sibling' | 'other' | null;
+  /** "YYYY-MM-DD" */
+  dateOfBirth: string | null;
+  /** What the sponsor wrote for the masjid. */
+  sponsorNote: string | null;
+  /** "YYYY-MM-DD": dues paid through this date per the masjid's records, set by the admin at review. */
+  paidThrough: string | null;
 }
 
 export interface ReturningApplicationWithPlan extends ReturningApplication {
@@ -474,6 +495,7 @@ export type EmailTemplateType =
   | 'payment_receipt'
   | 'payment_reminder'
   | 'upcoming_charge'
+  | 'sponsorship_approved'
   | 'payment_failed'
   | 'payment_setup'
   | 'overdue_notice'
